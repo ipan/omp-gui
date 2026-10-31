@@ -28,7 +28,13 @@ export default function MessageView({ message, tools, results, thinkingVisible, 
     const value = record(block), type = string(value.type);
     if (type === 'text') return <Markdown key={index} text={string(value.text)} onPath={onPath} onError={onError} />;
     if (type === 'thinking') return thinkingVisible ? <details key={index} className="thinking"><summary>Thinking</summary><Markdown text={string(value.thinking)} onPath={onPath} onError={onError} /></details> : null;
-    if (type === 'toolCall') { const id = string(value.id), result = record(results.get(id)); const tool = tools.get(id) ?? { id, name: string(value.name) || 'Tool', args: value.arguments, phase: results.has(id) ? result.isError === true ? 'failed' : 'completed' : message.streaming ? 'running' : 'interrupted', result: result.content }; return <ToolCard key={id || index} tool={tool as Tool} onPath={onPath} />; }
+    if (type === 'toolCall') {
+      const id = string(value.id), result = record(results.get(id)), observed = tools.get(id);
+      const tool: Tool = observed
+        ? observed.args === undefined ? { ...observed, args: value.arguments } : observed
+        : { id, name: string(value.name) || 'Tool', args: value.arguments, phase: results.has(id) ? result.isError === true ? 'failed' : 'completed' : message.streaming ? 'running' : 'interrupted', result: result.content };
+      return <ToolCard key={id || index} tool={tool} onPath={onPath} />;
+    }
     if (type === 'image') return <div key={index} className="unsupported-block">Image attachment · {string(value.mimeType) || 'image'} (not displayed in this transcript)</div>;
     return <details key={index} className="unknown-block"><summary>{type || 'Structured content'}</summary><pre>{readable(block)}</pre></details>;
   })}{string(record(message.raw).errorMessage) && <p className="error" role="alert">{string(record(message.raw).errorMessage)}</p>}</div></article>;

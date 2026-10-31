@@ -1003,6 +1003,15 @@ impl Client {
 		Ok(response)
 	}
 
+	/// Queues a command without installing a response waiter.
+	///
+	/// The caller owns `id` (which must not use the SDK's `req_` namespace).
+	/// Its acknowledgement reaches [`Event::UnmatchedResponse`]; prompt results
+	/// continue through the event receiver. Returns after queueing, not execution.
+	pub fn queue_command<C: Command>(&self, id: &str, command: &C) -> Result<(), Error> {
+		self.shared.enqueue(&encode_command(id, command)?, None)
+	}
+
 	/// Queues a host frame (an extension UI response); returns once queued,
 	/// without waiting for the write. Fails once the client is closed.
 	pub fn send(&self, frame: &RpcInbound) -> Result<(), Error> {

@@ -22,6 +22,16 @@ describe('conversation lifecycle', () => {
     state = reduceConversation(state, event({ type: 'session_settled' }, 5));
     expect(state.phase).toBe('settled');
   });
+  it('completes locally handled input on its own acknowledgement, then waits for authoritative settlement', () => {
+    let state = beginPrompt(initialConversation(2), 'local');
+    state = reduceConversation(state, event({ type: 'response', command: 'prompt', id: 'foreign', success: true, data: { agentInvoked: false } }, 1));
+    expect(state.pendingPromptIds.has('local')).toBe(true);
+    state = reduceConversation(state, event({ type: 'response', command: 'prompt', id: 'local', success: true, data: { agentInvoked: false } }, 2));
+    expect(state.pendingPromptIds.size).toBe(0);
+    expect(state.phase).toBe('background');
+    state = reduceConversation(state, event({ type: 'state', state: { isSettled: true } }, 3));
+    expect(state.phase).toBe('settled');
+  });
   it('upserts streamed final messages into history despite transport-only IDs', () => {
     const message = { role: 'assistant', timestamp: 42, content: [{ type: 'text', text: 'hello' }] };
     let state = reduceConversation(initialConversation(2), event({ type: 'message_start', messageId: 'rpc:7', message }, 1));

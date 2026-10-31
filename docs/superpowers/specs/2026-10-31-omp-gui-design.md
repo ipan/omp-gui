@@ -2,7 +2,7 @@
 
 Date: 2026-10-31
 
-Status: Architecture and written specification approved by the user on 2026-10-31. Implementation has not started.
+Status: Architecture and written specification approved by the user on 2026-10-31. Autonomous implementation, local native acceptance, and local ad-hoc macOS packaging completed. Developer ID signing/notarization remains blocked by the absence of a valid installed signing identity.
 
 ## 1. Goal and decisions
 
@@ -146,19 +146,19 @@ HTML and rendered Markdown never receive the privileged application bridge. Brok
 
 ### Secondary formats
 
-Word, PowerPoint, and Excel receive file metadata and an explicit Open externally action initially. Do not display their container bytes as text or pretend they have embedded preview support. Embedded Office-format viewing is a separate capability requiring its own approved design.
+Word, PowerPoint, and Excel receive file metadata and an explicit Open read-only copy action initially. The backend validates an allowed document type and materializes a bounded private snapshot from the capability-opened descriptor before OS handoff. It never dispatches executable/launcher files or hands a mutable workspace pathname to the OS. Copies are for viewing, not editing the original, and have a 16-copy/256 MiB cache budget with application-owned cleanup. Do not display container bytes as text or pretend embedded Office support exists. Embedded Office-format viewing is a separate capability requiring its own approved design.
 
 ## 7. Settings and options
 
 Keep application presentation preferences separate from OMP configuration. App preferences include pane geometry and viewer display choices, not copies of OMP credentials or session history.
 
-Use supported RPC commands for session controls such as model and thinking level. Use `omp config list --json`, `set`, and `reset` for ordinary persistent OMP settings, executed under the same profile and project context as the selected conversation.
+Use supported RPC commands for session controls such as model and thinking level. Use `omp config list --json`, `set`, and `reset` for ordinary non-credential persistent settings, executed under the same profile and project context as the selected conversation.
 
 Label whether a setting is session-only, saved globally, or overridden by another layer. Ordinary OMP config setters write global settings, not arbitrary project settings. Do not present a global write as a project-local edit.
 
 Use OMP-provided type information and backend validation. The documented list response exposes value, type, and description; do not assume it supplies every panel editor or conditional UI rule. Common controls can be explicitly mapped while advanced registered settings remain searchable and editable with validation feedback.
 
-Respect credential redaction. Do not routinely use the single-key getter to prefill secret controls, since that endpoint can return an unmasked credential. Do not mirror the auth store or put credentials in frontend persistent storage. Secret entry is transient, masked, excluded from logs, and passed only through a dedicated backend operation.
+Respect credential redaction, including classification of unset credential fields. Do not routinely use the single-key getter to prefill secret controls. Do not mirror the auth store or put credentials in frontend persistent storage. Credential entry is transient and masked. Its dedicated backend operation runs a short-lived, explicit-only OMP settings helper and sends the replacement through private RPC input, never argv or environment. The trusted helper uses the public SDK registry setter and flush; the main conversation's extensions and approval policies remain intact.
 
 ## 8. Security and distribution
 
@@ -200,7 +200,7 @@ The initial implementation must demonstrate all of the following on the actual m
 
 Use focused behavior tests for uncertain boundaries: session metadata formats, branch-aware Recent derivation, lifecycle transitions, stale events, path permissions, and preview isolation. Mock rendering tests alone are not runtime proof. Use browser-level inspection where possible for the frontend and launch the actual Tauri app for native process/filesystem integration.
 
-No implementation or runtime verification is claimed by this specification.
+This specification defines acceptance, not a substitute for runtime evidence. Record observed verification in the user documentation; do not claim signed-distribution acceptance without exercising the final signed application.
 
 ## 11. Delivery order and next gate
 

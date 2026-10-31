@@ -9,4 +9,8 @@ Local compatibility changes:
 - EarlySender and Client::{spawn_with_events,from_io_with_events} expose the
   existing transport sender/receiver before ready/protocol negotiation waits.
 - Startup UI and cancellation behavioral regressions in tests/startup_ui.rs.
+- Client::queue_command submits typed commands with caller-owned IDs without
+  installing an SDK waiter; the GUI receives acknowledgements and prompt results.
+- Supervisor transport regression covers prompt admission without an acknowledgement
+  and GUI-owned response correlation.
 The generated wire schema, framing, codec, and OMP executable are unchanged.

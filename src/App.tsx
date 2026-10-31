@@ -29,13 +29,13 @@ export default function App() {
   const refresh = useCallback(async (profile = preferencesRef.current.profile) => { const epoch = ++listEpoch.current; setLoading(true); setCatalogError(''); try { const items = await loadCatalog(profile); if (epoch === listEpoch.current && mounted.current) setSessions(items); return items; } catch (e) { if (epoch === listEpoch.current) setCatalogError(errorText(e)); throw e; } finally { if (epoch === listEpoch.current && mounted.current) setLoading(false); } }, [loadCatalog]);
   useEffect(() => { if (!loaded) return; void refresh().catch(() => {}); let stop: (() => void) | undefined, active = true, timer: number | undefined; void bridge.subscribeCatalog(() => { clearTimeout(timer); timer = window.setTimeout(() => { void refresh().catch(() => {}); }, 180); }).then(unsubscribe => { if (active) stop = unsubscribe; else unsubscribe(); }, reportError); return () => { active = false; stop?.(); clearTimeout(timer); }; }, [loaded, refresh, reportError]);
   const receive = useCallback((event: GuiEnvelope, request?: SwitchRequest) => { if (event.type === 'catalogChanged') { void refresh().catch(() => {}); return; } applyState(s => reduceConversation(s, event, { selection: request, retainTranscript: !!request && s.session?.path === request.session.path })); }, [applyState, refresh]);
-  const select = useCallback(async (request: SwitchRequest, confirmed = false) => {
+  const select = useCallback(async (request: SwitchRequest, confirmed = false, discoveryProfile = request.profile) => {
     const attempt = ++selection.current;
     lastRequest.current = request;
     setSwitching(true); setError('');
     try {
       await bridge.selectSession(request.profile, request.session.path, confirmed, event => { if (event.type === 'connection' && event.generation > stateRef.current.generation && attempt !== selection.current) return; receive(event, request); });
-      if (mounted.current && attempt === selection.current) { updatePreferences({ ...preferencesRef.current, profile: request.profile }); setConfirmSwitch(null); void refresh(request.profile).catch(() => {}); }
+      if (mounted.current && attempt === selection.current) { updatePreferences({ ...preferencesRef.current, profile: discoveryProfile }); setConfirmSwitch(null); void refresh(discoveryProfile).catch(() => {}); }
     } catch (e) { if (record(e).code === 'confirmationRequired') setConfirmSwitch(request); else reportError(e); }
     finally { if (mounted.current && attempt === selection.current) setSwitching(false); }
   }, [receive, refresh, reportError, updatePreferences]);
@@ -67,7 +67,7 @@ export default function App() {
   const resizeKey = (event: KeyboardEvent<HTMLDivElement>, divider: number) => { if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') { event.preventDefault(); resize(divider, (event.key === 'ArrowRight' ? 1 : -1) * (event.shiftKey ? 40 : 10)); } };
   const reconnect = () => {
     const request = resumeSessionRequest(stateRef.current, lastRequest.current);
-    if (request) void select(request, true);
+    if (request) void select(request, true, preferencesRef.current.profile);
   };
   const activeDialog = [...state.dialogs.values()][0];
   return <div className="app">

@@ -87,11 +87,16 @@ impl Interactions {
                     }
                 }
             }
-            Some("response") if frame["command"] == "prompt" && frame["success"] == false => {
+            Some("response")
+                if frame["command"] == "prompt"
+                    && (frame["success"] == false
+                        || (frame["success"] == true
+                            && frame["data"]["agentInvoked"] == false)) =>
+            {
                 if let Some(id) = frame["id"].as_str() {
                     self.prompts.remove(id);
                 }
-                // A state refresh determines quiescence after admission failure.
+                // Authoritative state determines quiescence after rejection or local completion.
             }
             _ => {}
         }
@@ -320,5 +325,23 @@ mod tests {
                 .take_answer("deadline", &json!({"confirmed":true}))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn locally_handled_prompt_ack_releases_only_its_own_pending_request() {
+        let mut state = Interactions::default();
+        state.begin_prompt("local", "/fixture-command").unwrap();
+        state.observe(&json!({"type":"response","id":"foreign","command":"prompt","success":true,"data":{"agentInvoked":false}}));
+        state.apply_state(true);
+        assert!(!state.settled);
+        state.observe(&json!({"type":"response","id":"local","command":"prompt","success":true,"data":{"agentInvoked":false}}));
+        assert!(state.prompts.is_empty());
+        state.apply_state(false);
+        assert!(
+            !state.settled,
+            "local completion does not imply global quiescence"
+        );
+        state.apply_state(true);
+        assert!(state.settled);
     }
 }

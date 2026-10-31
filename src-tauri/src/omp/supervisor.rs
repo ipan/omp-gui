@@ -3,7 +3,7 @@ use crate::contract::{
     AppError, AppResult, ConnectionToken, GuiAction, GuiEnvelope, ProfileSelection, SessionContext,
     SessionRef,
 };
-use omp_rpc::{Client, ClientOptions, EarlySender, Event, RpcInbound};
+use omp_rpc::{Client, ClientOptions, EarlySender, Event};
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
@@ -425,15 +425,14 @@ impl Supervisor {
                         .interactions
                         .begin_prompt(&request_id, &text)?;
                 }
-                let frame: RpcInbound = serde_json::from_value(omp_rpc::encode_command(
+                if let Err(error) = client.queue_command(
                     &request_id,
                     &omp_rpc::PromptCommand {
                         message: text,
                         images: None,
                         streaming_behavior: None,
                     },
-                )?)?;
-                if let Err(error) = client.send(&frame) {
+                ) {
                     self.disconnected(generation, Some(error.to_string()));
                     return Err(rpc_error(error));
                 }
@@ -862,5 +861,59 @@ mod tests {
             "staleGeneration"
         );
         assert!(lock(&supervisor.inner.active).is_none());
+    }
+
+    #[test]
+    fn prompt_is_queued_without_waiting_for_ack_and_keeps_gui_correlation() {
+        use std::io::{BufRead, BufReader, Write};
+
+        let (host_read, mut server_write) = std::io::pipe().unwrap();
+        let (server_read, host_write) = std::io::pipe().unwrap();
+        writeln!(server_write, "{}", json!({"type":"ready"})).unwrap();
+        let (client, events) =
+            Client::from_io(host_read, host_write, ClientOptions::default()).unwrap();
+        let supervisor = connecting_supervisor();
+        {
+            let mut slot = lock(&supervisor.inner.active);
+            let active = slot.as_mut().unwrap();
+            active.phase = Phase::Ready;
+            active.client = Some(Arc::new(client));
+            active.interactions.apply_state(true);
+        }
+
+        // The peer has not acknowledged anything: admission must only queue.
+        supervisor
+            .action(
+                3,
+                GuiAction::SendPrompt {
+                    request_id: "gui-regression".into(),
+                    text: "hello".into(),
+                },
+            )
+            .expect("a prompt is a command, not an extension UI response");
+        let mut line = String::new();
+        BufReader::new(server_read).read_line(&mut line).unwrap();
+        let frame: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(frame["type"], "prompt");
+        assert_eq!(frame["id"], "gui-regression");
+        writeln!(
+            server_write,
+            "{}",
+            json!({"type":"response","id":"gui-regression","command":"prompt","success":true,"data":{"agentInvoked":false}})
+        )
+        .unwrap();
+        let reply = loop {
+            match events.recv_timeout(Duration::from_secs(2)).unwrap() {
+                Event::UnmatchedResponse(response) => break response,
+                Event::Notification(_) => continue,
+                event => panic!("unexpected transport event: {event:?}"),
+            }
+        };
+        assert_eq!(
+            reply.id.as_deref(),
+            Some("gui-regression"),
+            "the GUI, not an SDK waiter, must receive its prompt acknowledgement"
+        );
+        supervisor.close().unwrap();
     }
 }

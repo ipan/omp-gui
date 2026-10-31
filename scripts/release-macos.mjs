@@ -18,11 +18,14 @@ await run('npm',['run','tauri','--','build','--bundles','app'],{...process.env,A
 const app=join(root,'src-tauri','target','release','bundle','macos','OMP GUI.app');
 const sidecar=join(app,'Contents','MacOS','omp');
 await access(sidecar);
-await run(sidecar,['--version']);
-if(unsigned){console.log('Local ad-hoc app created at '+app+'. Developer ID signing and notarization were NOT performed.');process.exit(0);}
-await run('codesign',['--force','--options','runtime','--timestamp','--sign',identity,'--entitlements',join(root,'src-tauri','entitlements.plist'),sidecar]);
-await run('codesign',['--force','--options','runtime','--timestamp','--sign',identity,app]);
+const signingIdentity=unsigned?'-':identity;
+const timestamp=unsigned?[]:['--timestamp'];
+await run('codesign',['--force','--options','runtime',...timestamp,'--sign',signingIdentity,'--entitlements',join(root,'src-tauri','entitlements.plist'),sidecar]);
+await run('codesign',['--force','--options','runtime',...timestamp,'--sign',signingIdentity,app]);
 await run('codesign',['--verify','--deep','--strict','--verbose=2',app]);
+// --version returns before OMP loads its native addon; help exercises real startup.
+await run(sidecar,['--help']);
+if(unsigned){console.log('Local ad-hoc app created at '+app+'. Developer ID signing and notarization were NOT performed.');process.exit(0);}
 const output=join(root,'release');await mkdir(output,{recursive:true});
 const archive=join(output,'OMP-GUI-macos-'+process.arch+'.zip');
 await rm(archive,{force:true});

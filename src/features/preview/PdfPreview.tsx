@@ -5,6 +5,7 @@ import type { PreviewInfo } from '../../bridge/contract';
 import { errorText } from '../../bridge/contract';
 import { createPdfSource } from './pdf';
 import { findPdfTextMatches, highlightPdfText } from './search';
+import { readPdfTextItems } from './text-stream';
 
 type Match = { page: number; offset: number };
 export default function PdfPreview({ info }: { info: PreviewInfo }) {
@@ -59,10 +60,8 @@ export default function PdfPreview({ info }: { info: PreviewInfo }) {
       layer.current.style.setProperty('--total-scale-factor', String(viewport.scale));
       render = pdfPage.render({ canvas: target, canvasContext: context, viewport, transform: ratio === 1 ? undefined : [ratio, 0, 0, ratio, 0, 0] });
       await render.promise;
-      if (!active) return;
-      const text = await pdfPage.getTextContent();
       if (!active || !layer.current) return;
-      textLayer = new TextLayer({ textContentSource: text, container: layer.current, viewport });
+      textLayer = new TextLayer({ textContentSource: pdfPage.streamTextContent(), container: layer.current, viewport });
       await textLayer.render();
       if (!active) return;
       const selected = matches[matchIndex];
@@ -75,21 +74,21 @@ export default function PdfPreview({ info }: { info: PreviewInfo }) {
   useEffect(() => {
     if (!document || !query.trim()) { setMatches([]); setMatchIndex(-1); setSearching(false); return; }
     let active = true;
+    const abort = new AbortController();
     const timer = window.setTimeout(() => {
       setSearching(true);
       void (async () => {
         const found: Match[] = [];
         for (let number = 1; number <= document.numPages && active; number++) {
           const pdfPage = await document.getPage(number);
-          const content = await pdfPage.getTextContent();
+          const items = await readPdfTextItems(pdfPage.streamTextContent(), abort.signal);
           if (!active) return;
-          const items = content.items.flatMap(item => 'str' in item ? [item.str] : []);
           for (const offset of findPdfTextMatches(items, query)) found.push({ page: number, offset });
         }
         if (active) { setMatches(found); setMatchIndex(found.length ? 0 : -1); if (found.length) setPage(found[0].page); }
       })().catch(cause => { if (active) setError(errorText(cause)); }).finally(() => { if (active) setSearching(false); });
     }, 200);
-    return () => { active = false; window.clearTimeout(timer); };
+    return () => { active = false; abort.abort(); window.clearTimeout(timer); };
   }, [document, query]);
 
   function moveMatch(direction: number) {

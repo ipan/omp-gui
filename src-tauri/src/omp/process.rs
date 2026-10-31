@@ -111,6 +111,7 @@ fn validate_version(text: &str) -> AppResult<String> {
 /// Resolve catalog inheritance once, then store/use only the canonical result.
 /// An explicitly empty primary value is the default profile, not a missing
 /// value that may fall through to the legacy profile environment variable.
+/// Encode the canonical default explicitly so a later selection cannot inherit again.
 pub(super) fn effective_profile(
     selection: &ProfileSelection,
     env: &std::collections::HashMap<String, String>,
@@ -122,7 +123,10 @@ pub(super) fn effective_profile(
         .or_else(|| env.get("PI_PROFILE").map(String::as_str))
         .unwrap_or("");
     Ok(ProfileSelection {
-        name: crate::sessions::roots::normalize_profile(selected)?,
+        name: Some(
+            crate::sessions::roots::normalize_profile(selected)?
+                .unwrap_or_else(|| "default".into()),
+        ),
         session_root: selection.session_root.clone(),
     })
 }
@@ -204,22 +208,48 @@ mod tests {
     }
 
     #[test]
+    fn canonical_default_round_trip_does_not_reinherit_another_profile() {
+        let env = std::collections::HashMap::from([
+            ("OMP_PROFILE".into(), "work".into()),
+            ("PI_PROFILE".into(), "other".into()),
+        ]);
+        let selected = ProfileSelection {
+            name: Some("default".into()),
+            session_root: None,
+        };
+        let canonical = effective_profile(&selected, &env).unwrap();
+        let roots =
+            crate::sessions::roots::resolve(&canonical, &env, Path::new("/fixture-home")).unwrap();
+        assert_eq!(
+            roots.session_roots,
+            vec![PathBuf::from("/fixture-home/.omp/agent/sessions")]
+        );
+    }
+
+    #[test]
     fn explicit_empty_primary_profile_does_not_fall_back_to_legacy_profile() {
         let env = std::collections::HashMap::from([
             ("OMP_PROFILE".into(), "".into()),
             ("PI_PROFILE".into(), "work".into()),
         ]);
-        assert!(
-            effective_profile(&ProfileSelection::default(), &env)
-                .unwrap()
-                .name
-                .is_none()
+        let canonical = effective_profile(&ProfileSelection::default(), &env).unwrap();
+        let roots =
+            crate::sessions::roots::resolve(&canonical, &env, Path::new("/fixture-home")).unwrap();
+        assert_eq!(
+            roots.session_roots,
+            vec![PathBuf::from("/fixture-home/.omp/agent/sessions")]
         );
         let explicit = ProfileSelection {
             name: Some(" default ".into()),
             session_root: None,
         };
-        assert!(effective_profile(&explicit, &env).unwrap().name.is_none());
+        let canonical = effective_profile(&explicit, &env).unwrap();
+        let roots =
+            crate::sessions::roots::resolve(&canonical, &env, Path::new("/fixture-home")).unwrap();
+        assert_eq!(
+            roots.session_roots,
+            vec![PathBuf::from("/fixture-home/.omp/agent/sessions")]
+        );
         let legacy = std::collections::HashMap::from([("PI_PROFILE".into(), "legacy".into())]);
         assert_eq!(
             effective_profile(&ProfileSelection::default(), &legacy)

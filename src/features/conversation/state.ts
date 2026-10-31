@@ -128,6 +128,10 @@ export function reduceConversation(previous: ConversationState, envelope: GuiEnv
     const id = string(p.id);
     if (!state.pendingPromptIds.has(id)) return state;
     if (p.success === false) { const pendingPromptIds = new Set(state.pendingPromptIds); pendingPromptIds.delete(id); return { ...state, pendingPromptIds, phase: 'error', error: string(p.error) || 'Prompt rejected' }; }
+    if (p.success === true && record(p.data).agentInvoked === false) {
+      const pendingPromptIds = new Set(state.pendingPromptIds); pendingPromptIds.delete(id);
+      return { ...state, pendingPromptIds, phase: ['submitting', 'working'].includes(state.phase) ? 'background' : state.phase };
+    }
     return { ...state, phase: state.phase === 'submitting' ? 'working' : state.phase };
   }
   if (type === 'prompt_result') {
