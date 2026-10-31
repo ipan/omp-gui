@@ -292,13 +292,14 @@ impl Supervisor {
             }
         };
         drop(client);
+        let profile = self.context(generation)?.profile;
         emitter.send(
             "backend",
             json!({"type":"history","messages":messages,"state":state}),
         );
         emitter.send(
             "connection",
-            json!({"phase":"ready","session":token.session,"state":state}),
+            json!({"phase":"ready","session":token.session,"state":state,"profile":profile}),
         );
         Ok(token)
     }

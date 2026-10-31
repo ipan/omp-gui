@@ -18,5 +18,7 @@ export function messageIdentity(value: unknown): string {
 }
 export function sameMessageSlot(a: unknown, b: unknown): boolean {
   const x = record(a), y = record(b);
-  return (x.id !== undefined && x.id === y.id) || (x.toolCallId !== undefined && x.toolCallId === y.toolCallId) || (x.role === y.role && x.timestamp !== undefined && x.timestamp === y.timestamp);
+  if (x.id !== undefined || y.id !== undefined) return x.id !== undefined && x.id === y.id;
+  if (x.toolCallId !== undefined || y.toolCallId !== undefined) return x.toolCallId !== undefined && x.toolCallId === y.toolCallId;
+  return x.role === y.role && x.timestamp !== undefined && x.timestamp === y.timestamp;
 }

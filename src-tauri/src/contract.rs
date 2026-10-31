@@ -140,6 +140,7 @@ pub struct SettingRow {
     pub setting_type: Value,
     pub description: String,
     pub redacted: bool,
+    pub credential: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub global_value: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]

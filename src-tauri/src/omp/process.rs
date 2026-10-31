@@ -93,10 +93,10 @@ pub fn backend_version(executable: &Path) -> AppResult<String> {
 fn validate_version(text: &str) -> AppResult<String> {
     let text = text.trim();
     let version = text
-        .strip_prefix("omp ")
-        .unwrap_or(text)
-        .strip_prefix('v')
-        .unwrap_or_else(|| text.strip_prefix("omp ").unwrap_or(text));
+        .strip_prefix("omp/")
+        .or_else(|| text.strip_prefix("omp "))
+        .unwrap_or(text);
+    let version = version.strip_prefix('v').unwrap_or(version);
     if version != PINNED_VERSION {
         return Err(AppError::new(
             "incompatibleBackend",
@@ -150,6 +150,11 @@ pub(super) fn resume_command(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bundled_oclif_version_output_is_accepted() {
+        assert_eq!(validate_version("omp/18.14.0\n").unwrap(), "18.14.0");
+    }
 
     #[test]
     fn version_parser_rejects_other_releases_and_version_substrings() {

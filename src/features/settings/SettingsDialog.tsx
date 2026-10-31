@@ -7,15 +7,47 @@ import { enumValues, parseSettingValue, settingKind } from './values';
 function SettingEditor({ row, generation, onSaved }: { row: SettingRow; generation: number; onSaved: () => Promise<void> }) {
   const [editing, setEditing] = useState(false), [value, setValue] = useState(''), [busy, setBusy] = useState(false), [error, setError] = useState(''), [notice, setNotice] = useState('');
   const kind = settingKind(row.type), choices = enumValues(row.type);
+  const secret = row.credential || row.redacted;
   const write = async (reset: boolean) => {
     setBusy(true); setError(''); setNotice('');
-    try { const result = reset ? await resetSetting(generation, row.key) : await setSetting(generation, row.key, row.redacted ? value : parseSettingValue(row.type, value)); setValue(''); setEditing(false); setNotice(result.overriddenBy ? `Saved globally; overridden by ${result.overriddenBy}.` : reset ? 'Global override reset.' : 'Saved globally.'); await onSaved(); }
-    catch (e) { setValue(row.redacted ? '' : value); setError(row.redacted ? 'Secret replacement failed. The replacement was cleared; enter it again to retry.' : errorText(e)); }
-    finally { setBusy(false); }
+    try {
+      const result = reset ? await resetSetting(generation, row.key) : await setSetting(generation, row.key, secret ? value : parseSettingValue(row.type, value));
+      setValue(''); setEditing(false);
+      setNotice(result.overriddenBy ? `Saved globally; overridden by ${result.overriddenBy}.` : reset ? 'Global override reset.' : 'Saved globally.');
+      await onSaved();
+    } catch (failure) {
+      setValue(secret ? '' : value);
+      setError(secret ? 'Credential update failed. The replacement was cleared; check this profile’s configuration before retrying.' : errorText(failure));
+    } finally { setBusy(false); }
   };
-  return <article className="setting-row"><div className="setting-heading"><h3>{row.key}</h3><span className="badge">{kind || readable(row.type, 120)}</span></div><p>{row.description}</p><div className="setting-scope"><span>Effective: <code>{row.redacted ? '•••••••• (redacted)' : readable(row.value, 600)}</code></span>{row.projectValue !== undefined && <span className="override-label">Project override: <code>{row.redacted ? 'redacted' : readable(row.projectValue, 300)}</code></span>}{row.globalValue !== undefined && <span>Global: <code>{row.redacted ? 'redacted' : readable(row.globalValue, 300)}</code></span>}</div>{editing ? <form onSubmit={e => { e.preventDefault(); void write(false); }} className="setting-edit"><label className="field"><span>{row.redacted ? 'New secret (never prefilled)' : 'New global value'}</span>{row.redacted ? <input type="password" autoComplete="new-password" value={value} disabled={busy} onChange={e => setValue(e.target.value)} /> : choices ? <select value={value} disabled={busy} onChange={e => setValue(e.target.value)}>{choices.map(choice => <option key={String(choice)} value={String(choice)}>{String(choice)}</option>)}</select> : kind === 'boolean' || kind === 'bool' ? <select value={value} disabled={busy} onChange={e => setValue(e.target.value)}><option value="true">true</option><option value="false">false</option></select> : <textarea value={value} disabled={busy} rows={kind === 'string' || kind === 'number' ? 2 : 4} onChange={e => setValue(e.target.value)} />}</label><div className="button-row"><button type="button" disabled={busy} onClick={() => { setEditing(false); setValue(''); }}>Cancel</button><button className="primary" disabled={busy || (row.redacted && !value)} type="submit">{busy ? 'Saving…' : row.redacted ? 'Replace secret globally' : 'Save globally'}</button></div></form> : <div className="button-row"><button disabled={busy} onClick={() => { setValue(row.redacted ? '' : typeof row.value === 'string' ? row.value : row.value === undefined ? '' : JSON.stringify(row.value, null, 2)); setEditing(true); }}>{row.redacted ? 'Replace secret…' : 'Edit global value'}</button><button disabled={busy} onClick={() => void write(true)}>Reset global override</button></div>}{error && <p className="error" role="alert">{error}</p>}{notice && <p className="success" role="status">{notice}</p>}</article>;
+  return <article className="setting-row">
+    <div className="setting-heading"><h3>{row.key}</h3><span className="badge">{secret ? 'credential' : kind || readable(row.type, 120)}</span></div>
+    <p>{row.description}</p>
+    <div className="setting-scope">
+      <span>Effective: <code>{secret ? row.redacted ? '•••••••• (redacted)' : 'Not configured' : readable(row.value, 600)}</code></span>
+      {!secret && row.projectValue !== undefined && <span className="override-label">Project override: <code>{readable(row.projectValue, 300)}</code></span>}
+      {!secret && row.globalValue !== undefined && <span>Global: <code>{readable(row.globalValue, 300)}</code></span>}
+    </div>
+    {editing ? <form onSubmit={event => { event.preventDefault(); void write(false); }} className="setting-edit">
+      <label className="field">
+        <span>{secret ? 'New credential (never prefilled)' : 'New global value'}</span>
+        {secret ? <input type="password" autoComplete="new-password" value={value} disabled={busy} onChange={event => setValue(event.target.value)} />
+          : choices ? <select value={value} disabled={busy} onChange={event => setValue(event.target.value)}>{choices.map(choice => <option key={String(choice)} value={String(choice)}>{String(choice)}</option>)}</select>
+          : kind === 'boolean' || kind === 'bool' ? <select value={value} disabled={busy} onChange={event => setValue(event.target.value)}><option value="true">true</option><option value="false">false</option></select>
+          : <textarea value={value} disabled={busy} rows={kind === 'string' || kind === 'number' ? 2 : 4} onChange={event => setValue(event.target.value)} />}
+      </label>
+      <div className="button-row">
+        <button type="button" disabled={busy} onClick={() => { setEditing(false); setValue(''); }}>Cancel</button>
+        <button className="primary" disabled={busy || (secret && !value)} type="submit">{busy ? 'Saving…' : secret ? 'Replace credential globally' : 'Save globally'}</button>
+      </div>
+    </form> : <div className="button-row">
+      <button disabled={busy} onClick={() => { setValue(secret ? '' : typeof row.value === 'string' ? row.value : row.value === undefined ? '' : JSON.stringify(row.value, null, 2)); setEditing(true); }}>{secret ? 'Replace credential…' : 'Edit global value'}</button>
+      <button disabled={busy} onClick={() => void write(true)}>Reset global override</button>
+    </div>}
+    {error && <p className="error" role="alert">{error}</p>}{notice && <p className="success" role="status">{notice}</p>}
+  </article>;
 }
-export default function SettingsDialog({ generation, preferences, onProfile, onPreferences, onClose }: { generation: number | null; preferences: AppPreferences; onProfile: (profile: ProfileSelection) => Promise<void>; onPreferences: (preferences: AppPreferences) => void; onClose: () => void }) {
+export default function SettingsDialog({ generation, activeProfile, preferences, onProfile, onPreferences, onClose }: { generation: number | null; activeProfile: ProfileSelection | null; preferences: AppPreferences; onProfile: (profile: ProfileSelection) => Promise<void>; onPreferences: (preferences: AppPreferences) => void; onClose: () => void }) {
   const [rows, setRows] = useState<SettingRow[]>([]), [query, setQuery] = useState(''), [error, setError] = useState(''), [loading, setLoading] = useState(false);
   const [profile, setProfile] = useState(preferences.profile.name ?? ''), [root, setRoot] = useState(preferences.profile.sessionRoot ?? ''), [profileBusy, setProfileBusy] = useState(false);
   const reload = async () => { if (generation === null) return; setLoading(true); setError(''); try { setRows(await listSettings(generation)); } catch (e) { setError(errorText(e)); } finally { setLoading(false); } };
@@ -33,6 +65,7 @@ export default function SettingsDialog({ generation, preferences, onProfile, onP
       <section className="settings-section"><h3>Presentation</h3><label className="ask-option"><input type="checkbox" checked={preferences.thinkingVisible} onChange={e => onPreferences({ ...preferences, thinkingVisible: e.target.checked })} />Show assistant thinking</label><button onClick={() => onPreferences({ ...preferences, paneWidths: [248, 720, 360], browserMode: 'tree' })}>Reset layout</button></section>
       <section className="settings-section">
         <h3>OMP configuration <span className="badge">global writes</span></h3>
+        {activeProfile && <p>Configuration context: runtime profile <strong>{activeProfile.name ?? 'Environment / default'}</strong>. Discovery profile changes do not change this running conversation until another session is opened.</p>}
         <p>Effective values can be overridden by project configuration. Model and thinking controls in the composer apply only to this session. Secret replacements are transient and masked.</p>
         <p className="muted">MCP authentication and some provider login flows require terminal setup. Terminal-only extension components cannot be rendered here.</p>
         {generation === null ? <div className="empty-state">Select a session to load its actual configuration.</div> : <>

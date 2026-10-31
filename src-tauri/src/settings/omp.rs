@@ -12,7 +12,7 @@ pub fn parse_list_row(key: &str, row: Value) -> AppResult<SettingRow> {
         .unwrap_or(false);
     Ok(SettingRow {
         key: key.into(),
-        value: if redacted {
+        value: if redacted || super::credentials::is_credential(key) {
             None
         } else {
             object.get("value").cloned()
@@ -24,27 +24,18 @@ pub fn parse_list_row(key: &str, row: Value) -> AppResult<SettingRow> {
             .unwrap_or("")
             .into(),
         redacted,
+        credential: redacted || super::credentials::is_credential(key),
         global_value: None,
         project_value: None,
     })
 }
-fn run(
-    executable: &Path,
-    context: &SessionContext,
-    args: &[&str],
-    secret: Option<&str>,
-) -> AppResult<Value> {
+fn run(executable: &Path, context: &SessionContext, args: &[&str]) -> AppResult<Value> {
     let mut command = Command::new(executable);
     crate::omp::process::configure_profile(&mut command, &context.profile);
     command.current_dir(&context.cwd).arg("config").args(args);
     let output = command.output()?;
     if !output.status.success() {
-        let mut detail = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        if let Some(secret) = secret {
-            if !secret.is_empty() {
-                detail = detail.replace(secret, "[redacted]");
-            }
-        }
+        let detail = String::from_utf8_lossy(&output.stderr).trim().to_string();
         return Err(AppError::new(
             "configError",
             if detail.is_empty() {
@@ -64,7 +55,7 @@ fn merge_rows(effective: Value, global: Value, project: Value) -> AppResult<Vec<
     let mut rows = Vec::with_capacity(object.len());
     for (key, data) in object {
         let mut row = parse_list_row(key, data.clone())?;
-        if !row.redacted {
+        if !row.credential {
             row.global_value = global.get(key).and_then(|v| v.get("value")).cloned();
             row.project_value = project.get(key).and_then(|v| v.get("value")).cloned();
         }
@@ -74,50 +65,51 @@ fn merge_rows(effective: Value, global: Value, project: Value) -> AppResult<Vec<
     Ok(rows)
 }
 pub fn list_settings(executable: &Path, context: &SessionContext) -> AppResult<Vec<SettingRow>> {
-    let effective = run(executable, context, &["list", "--json"], None)?;
+    let effective = run(executable, context, &["list", "--json"])?;
     let global = run(
         executable,
         context,
         &["list", "--scope", "global", "--json"],
-        None,
     )?;
     let project = run(
         executable,
         context,
         &["list", "--scope", "project", "--json"],
-        None,
     )?;
     merge_rows(effective, global, project)
 }
 pub fn set_setting(
     executable: &Path,
+    credential_bridge: &Path,
     context: &SessionContext,
     key: &str,
-    value: &Value,
+    value: Value,
 ) -> AppResult<SettingWrite> {
     let rows = list_settings(executable, context)?;
     let row = rows
         .iter()
-        .find(|r| r.key == key)
+        .find(|row| row.key == key)
         .ok_or_else(|| AppError::new("unknownSetting", "Unknown registered OMP setting"))?;
-    let serialized = serde_json::to_string(value)?;
-    let secret = if row.redacted { value.as_str() } else { None };
-    let result = run(
-        executable,
-        context,
-        &["set", key, &serialized, "--json"],
-        secret,
-    )?;
+    if row.credential {
+        let Value::String(value) = value else {
+            return Err(AppError::new(
+                "invalidCredential",
+                "Credentials must be strings",
+            ));
+        };
+        return super::credentials::save_credential(
+            executable,
+            credential_bridge,
+            context,
+            key,
+            value,
+        );
+    }
+    let serialized = serde_json::to_string(&value)?;
+    let result = run(executable, context, &["set", key, &serialized, "--json"])?;
     Ok(SettingWrite {
         key: key.into(),
-        value: if row.redacted {
-            Value::Null
-        } else {
-            result
-                .get("value")
-                .cloned()
-                .unwrap_or_else(|| value.clone())
-        },
+        value: result.get("value").cloned().unwrap_or(value),
         overridden_by: result
             .get("overriddenBy")
             .and_then(Value::as_str)
@@ -134,10 +126,10 @@ pub fn reset_setting(
         .iter()
         .find(|r| r.key == key)
         .ok_or_else(|| AppError::new("unknownSetting", "Unknown registered OMP setting"))?;
-    let result = run(executable, context, &["reset", key, "--json"], None)?;
+    let result = run(executable, context, &["reset", key, "--json"])?;
     Ok(SettingWrite {
         key: key.into(),
-        value: if row.redacted || result.get("redacted").and_then(Value::as_bool) == Some(true) {
+        value: if row.credential || result.get("redacted").and_then(Value::as_bool) == Some(true) {
             Value::Null
         } else {
             result.get("value").cloned().unwrap_or(Value::Null)
@@ -163,6 +155,12 @@ mod tests {
         let encoded = serde_json::to_string(&row).unwrap();
         assert!(!encoded.contains("private"));
     }
+    #[test]
+    fn unset_credentials_are_not_exposed_as_ordinary_text_fields() {
+        let row = parse_list_row("searxng.token", json!({"type":"string","value":""})).unwrap();
+        assert!(row.value.is_none());
+    }
+
     #[test]
     fn project_override_does_not_replace_the_saved_global_value() {
         let rows = merge_rows(

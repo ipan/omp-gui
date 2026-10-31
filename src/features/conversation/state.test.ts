@@ -92,10 +92,65 @@ describe('conversation lifecycle', () => {
   });
   it('retains the visible transcript while explicitly resuming a failed connection', () => {
     let state = reduceConversation(initialConversation(2), event({ type: 'message_end', messageId: 'm1', message: { role: 'assistant', timestamp: 3, content: 'Keep this answer' } }, 1));
-    state = reduceConversation(state, { ...event({ phase: 'connecting' }, 1, 3), type: 'connection' }, true);
+    state = reduceConversation(state, { ...event({ phase: 'connecting' }, 1, 3), type: 'connection' }, { retainTranscript: true });
     expect(state.generation).toBe(3);
     expect(state.messages.size).toBe(1);
     expect(state.phase).toBe('connecting');
     expect(state.pendingPromptIds.size).toBe(0);
+  });
+  it('keeps two live tool results with the same timestamp and different transport/tool identities', () => {
+    const first = { role: 'toolResult', timestamp: 12, toolCallId: 'tool-a', content: 'first result' };
+    const second = { role: 'toolResult', timestamp: 12, toolCallId: 'tool-b', content: 'second result' };
+    let state = reduceConversation(initialConversation(2), event({ type: 'message_start', messageId: 'rpc-a', message: first }, 1));
+    state = reduceConversation(state, event({ type: 'message_end', messageId: 'rpc-a', message: first }, 2));
+    state = reduceConversation(state, event({ type: 'message_start', messageId: 'rpc-b', message: second }, 3));
+    state = reduceConversation(state, event({ type: 'message_end', messageId: 'rpc-b', message: second }, 4));
+    expect([...state.messages.values()].map(message => message.raw)).toEqual([first, second]);
+    expect(state.streamIds.get('rpc-a')).not.toBe(state.streamIds.get('rpc-b'));
+  });
+  it('does not coalesce distinct live assistant starts with identical empty snapshots', () => {
+    const message = { role: 'assistant', timestamp: 14, content: [] };
+    let state = reduceConversation(initialConversation(2), event({ type: 'message_start', messageId: 'rpc-a', message }, 1));
+    state = reduceConversation(state, event({ type: 'message_start', messageId: 'rpc-b', message }, 2));
+    expect(state.messages.size).toBe(2);
+  });
+  it('retains separate live results when a history snapshot arrives during both streams', () => {
+    const first = { role: 'toolResult', timestamp: 16, toolCallId: 'tool-a', content: 'a' };
+    const second = { role: 'toolResult', timestamp: 16, toolCallId: 'tool-b', content: 'b' };
+    let state = reduceConversation(initialConversation(2), event({ type: 'message_start', messageId: 'rpc-a', message: first }, 1));
+    state = reduceConversation(state, event({ type: 'message_start', messageId: 'rpc-b', message: second }, 2));
+    state = reduceConversation(state, event({ type: 'history', messages: [first] }, 3));
+    expect([...state.messages.values()].map(message => message.raw)).toEqual([first, second]);
+  });
+  it('discloses initial sibling creation between requested selection and authoritative ready', () => {
+    const selection = { session: { path: '/original', id: 'original', cwd: '/project' }, profile: { name: 'profile-a', sessionRoot: null } };
+    let state = reduceConversation(initialConversation(1), { ...event({ phase: 'connecting' }, 1, 2), type: 'connection' }, { selection });
+    expect(state.session).toBeNull();
+    state = reduceConversation(state, event({ type: 'history', messages: [], state: { sessionFile: '/sibling', sessionId: 'sibling' } }, 2));
+    state = reduceConversation(state, { ...event({ phase: 'ready', session: { path: '/sibling', id: 'sibling', cwd: '/project' } }, 3), type: 'connection' });
+    expect(state.session?.path).toBe('/sibling');
+    expect(state.notices.filter(notice => notice.text.includes('/sibling'))).toHaveLength(1);
+  });
+  it('discloses initial sibling creation when ready arrives without preceding state', () => {
+    const selection = { session: { path: '/original', id: 'original', cwd: '/project' }, profile: { name: 'profile-a', sessionRoot: null } };
+    let state = reduceConversation(initialConversation(1), { ...event({ phase: 'connecting' }, 1, 2), type: 'connection' }, { selection });
+    state = reduceConversation(state, { ...event({ phase: 'ready', session: { path: '/sibling', id: 'sibling', cwd: '/project' } }, 2), type: 'connection' });
+    expect(state.session?.id).toBe('sibling');
+    expect(state.notices.some(notice => notice.text.includes('/sibling'))).toBe(true);
+  });
+  it('stores the canonical ready profile independently of the discovery candidate', () => {
+    const requested = { session: { path: '/journal-a', id: 'a', cwd: '/project' }, profile: { name: null, sessionRoot: null } };
+    let state = reduceConversation(initialConversation(1), { ...event({ phase: 'connecting' }, 1, 2), type: 'connection' }, { selection: requested });
+    state = reduceConversation(state, { ...event({ phase: 'ready', session: requested.session, profile: { name: 'effective-a', sessionRoot: '/sessions-a' } }, 2), type: 'connection' });
+    state = reduceConversation(state, { ...event({ message: 'closed' }, 3), type: 'disconnected' });
+    expect(state.connectionProfile).toEqual({ name: 'effective-a', sessionRoot: '/sessions-a' });
+  });
+  it('retains an unrepresented live assistant when same-timestamp history covers another message', () => {
+    const first = { role: 'assistant', timestamp: 17, content: 'first answer' };
+    const second = { role: 'assistant', timestamp: 17, content: 'second partial answer' };
+    let state = reduceConversation(initialConversation(2), event({ type: 'message_start', messageId: 'rpc-a', message: first }, 1));
+    state = reduceConversation(state, event({ type: 'message_start', messageId: 'rpc-b', message: second }, 2));
+    state = reduceConversation(state, event({ type: 'history', messages: [first] }, 3));
+    expect([...state.messages.values()].map(message => message.raw)).toEqual([first, second]);
   });
 });

@@ -40,7 +40,7 @@ export default function PreviewPane({ generation, file, revision = 0 }: { genera
   }
   const markup = loaded?.info.kind === 'html' || loaded?.info.kind === 'markdown';
   return <section className="preview-pane" aria-label="File viewer">
-    <header className="preview-heading"><strong title={file?.relativePath}>{loaded?.info.name ?? (file?.relativePath.split('/').pop() || 'Preview')}</strong>{updated && <small title="Refreshed after workspace activity">Updated</small>}{file && <button onClick={() => void external()}>Open externally ↗</button>}</header>
+    <header className="preview-heading"><strong title={file?.relativePath}>{loaded?.info.name ?? (file?.relativePath.split('/').pop() || 'Preview')}</strong>{updated && <small title="Refreshed after workspace activity">Updated</small>}{file && <button title="Open a validated read-only snapshot, never the mutable workspace original. Scripts and executables are refused." onClick={() => void external()}>Open read-only copy ↗</button>}</header>
     {loaded && <div className="preview-metadata">{loaded.info.mime} · {loaded.info.size.toLocaleString()} bytes{loaded.info.modifiedMs > 0 && ` · ${new Date(loaded.info.modifiedMs).toLocaleString()}`}</div>}
     {markup && <div className="preview-toolbar" aria-label="Document mode"><button aria-pressed={!source} onClick={() => setSource(false)}>Rendered</button><button aria-pressed={source} onClick={() => setSource(true)}>Source</button></div>}
     {externalError && <p className="file-error" role="alert">{externalError}</p>}
@@ -49,8 +49,8 @@ export default function PreviewPane({ generation, file, revision = 0 }: { genera
     {!file && <p className="file-empty">Select a file in Tree or Recent to preview it.</p>}
     {loaded && <div className="preview-body">
       {loaded.info.kind === 'pdf' && <Suspense fallback={<p className="file-empty" role="status">Loading PDF viewer…</p>}><PdfPreview key={loaded.info.id} info={loaded.info} /></Suspense>}
-      {loaded.info.kind === 'external' && <div className="file-empty"><h3>Open this Office document externally</h3><p>Word, PowerPoint, and Excel files are not rendered inside OMP GUI. The associated application opens the original document only when you choose Open externally.</p></div>}
-      {loaded.info.kind === 'binary' && <p className="file-empty">Binary file: no embedded text preview is available. You can open it externally.</p>}
+      {loaded.info.kind === 'external' && <div className="file-empty"><h3>Open a read-only Office copy</h3><p>Word, PowerPoint, and Excel files are not rendered inside OMP GUI. This action opens a private read-only copy in the associated application, not the workspace original. Changes to the copy do not update the workspace file.</p></div>}
+      {loaded.info.kind === 'binary' && <p className="file-empty">Binary file: no embedded text preview is available. Only validated passive document formats can be opened as read-only copies; scripts, executables, and launchers are refused.</p>}
       {loaded.text !== null && <>
         <div className="preview-surface" hidden={markup && !source}><TextPreview text={loaded.text} name={loaded.info.name} /></div>
         {markup && <div className="preview-surface" hidden={source}><MarkupPreview source={loaded.text} kind={loaded.info.kind as 'html' | 'markdown'} assetBase={loaded.info.assetBase} /></div>}

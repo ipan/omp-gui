@@ -1,12 +1,13 @@
-import type { GuiEnvelope, SessionRef } from '../../bridge/contract';
+import type { GuiEnvelope, ProfileSelection, SessionRef } from '../../bridge/contract';
+import type { SessionSelection } from '../sessions/selection';
 import { messageIdentity, normalizeMessage, readable, record, sameMessageSlot, string, type Message } from './normalize';
 export type Phase = 'connecting' | 'ready' | 'submitting' | 'working' | 'background' | 'settled' | 'interrupted' | 'error' | 'disconnected';
 export type Tool = { id: string; name: string; phase: 'running' | 'completed' | 'failed' | 'interrupted'; args: unknown; result?: unknown };
 export type AskQuestion = { id: string; question: string; header?: string; options: { label: string; description?: string; preview?: string }[]; multi: boolean; recommended?: number };
 export type Dialog = { id: string; method: 'confirm' | 'select' | 'input' | 'editor' | 'ask'; title: string; message: string; options: string[]; optionDetails: string[]; questions: AskQuestion[]; prefill: string; secret: boolean; expiresAt: number | null };
 export type Notice = { id: string; text: string; kind: 'info' | 'warning' | 'error'; url?: string };
-export type ConversationState = { generation: number; sequence: number; phase: Phase; session: SessionRef | null; messages: Map<string, Message>; streamIds: Map<string, string>; tools: Map<string, Tool>; dialogs: Map<string, Dialog>; pendingPromptIds: Set<string>; error: string | null; notices: Notice[]; metadata: Record<string, unknown>; editorText: string | null; revision: number };
-export const initialConversation = (generation = 0): ConversationState => ({ generation, sequence: -1, phase: 'connecting', session: null, messages: new Map(), streamIds: new Map(), tools: new Map(), dialogs: new Map(), pendingPromptIds: new Set(), error: null, notices: [], metadata: {}, editorText: null, revision: 0 });
+export type ConversationState = { generation: number; sequence: number; phase: Phase; session: SessionRef | null; requestedSession: SessionRef | null; connectionProfile: ProfileSelection | null; messages: Map<string, Message>; streamIds: Map<string, string>; tools: Map<string, Tool>; dialogs: Map<string, Dialog>; pendingPromptIds: Set<string>; error: string | null; notices: Notice[]; metadata: Record<string, unknown>; editorText: string | null; revision: number };
+export const initialConversation = (generation = 0): ConversationState => ({ generation, sequence: -1, phase: 'connecting', session: null, requestedSession: null, connectionProfile: null, messages: new Map(), streamIds: new Map(), tools: new Map(), dialogs: new Map(), pendingPromptIds: new Set(), error: null, notices: [], metadata: {}, editorText: null, revision: 0 });
 export const beginPrompt = (state: ConversationState, id: string): ConversationState => ({ ...state, phase: 'submitting', error: null, pendingPromptIds: new Set([...state.pendingPromptIds, id]) });
 export const answerableDialog = (state: ConversationState, id: string, now = Date.now()): boolean => { const dialog = state.dialogs.get(id); return !!dialog && (dialog.expiresAt === null || dialog.expiresAt > now); };
 export function parseDialog(value: unknown, now = Date.now()): Dialog | null {
@@ -20,9 +21,12 @@ function interruptTools(tools: Map<string, Tool>) { return new Map([...tools].ma
 function stopStreaming(messages: Map<string, Message>) { return new Map([...messages].map(([id, message]) => [id, message.streaming ? { ...message, streaming: false } : message])); }
 function applyMetadata(state: ConversationState, raw: unknown): ConversationState {
   const metadata = { ...state.metadata, ...record(raw) };
-  const session = state.session && { ...state.session, path: string(metadata.sessionFile) || state.session.path, id: string(metadata.sessionId) || state.session.id, cwd: string(metadata.cwd) || state.session.cwd };
-  const identityChanged = state.session && session && (state.session.path !== session.path || state.session.id !== session.id);
-  const notices = identityChanged && session ? [...state.notices, { id: `identity:${session.path}`, kind: 'warning' as const, text: `OMP changed the active journal to ${session.path}. This may be a sibling session created because another process owns the original journal.` }].slice(-30) : state.notices;
+  const before = state.session ?? state.requestedSession;
+  const hasAuthoritativeIdentity = typeof metadata.sessionFile === 'string' && typeof metadata.sessionId === 'string';
+  const session = before && (state.session || hasAuthoritativeIdentity) ? { ...before, path: string(metadata.sessionFile) || before.path, id: string(metadata.sessionId) || before.id, cwd: string(metadata.cwd) || before.cwd } : state.session;
+  const identityChanged = before && session && (before.path !== session.path || before.id !== session.id);
+  const noticeId = session ? `identity:${session.path}` : '';
+  const notices = identityChanged && session && !state.notices.some(notice => notice.id === noticeId) ? [...state.notices, { id: noticeId, kind: 'warning' as const, text: `OMP changed the active journal to ${session.path}. This may be a sibling session created because another process owns the original journal.` }].slice(-30) : state.notices;
   let phase = state.phase;
   if (!['error', 'disconnected', 'interrupted'].includes(phase)) {
     if (metadata.isStreaming === true || metadata.isCompacting === true) phase = 'working';
@@ -35,30 +39,39 @@ function upsertMessage(state: ConversationState, raw: unknown, transportId: stri
   const messages = new Map(state.messages), streamIds = new Map(state.streamIds);
   const identity = messageIdentity(raw);
   let id = transportId ? streamIds.get(transportId) : undefined;
-  if (!id) id = [...messages].find(([, m]) => messageIdentity(m.raw) === identity)?.[0];
-  if (!id && transportId) {
-    const slots = [...messages].filter(([, m]) => sameMessageSlot(m.raw, raw));
-    if (slots.length === 1) id = slots[0][0];
+  if (!id) {
+    // A transport ID belongs to exactly one live message. Only an unclaimed,
+    // unambiguous historical identity may be adopted by a new live stream.
+    const boundIds = new Set(streamIds.values());
+    const historical = [...messages].filter(([key, message]) => !boundIds.has(key) && messageIdentity(message.raw) === identity);
+    if (historical.length === 1) id = historical[0][0];
   }
   if (!id) id = transportId ? `stream:${transportId}` : `message:${identity}`;
   if (transportId) streamIds.set(transportId, id);
   messages.set(id, { ...normalizeMessage(raw, id), streaming });
   return { ...state, messages, streamIds };
 }
-export function reduceConversation(previous: ConversationState, envelope: GuiEnvelope, retainTranscript = false): ConversationState {
+export function reduceConversation(previous: ConversationState, envelope: GuiEnvelope, transition: { retainTranscript?: boolean; selection?: SessionSelection } = {}): ConversationState {
   if (envelope.type === 'catalogChanged') return previous;
   if (envelope.type === 'connection' && envelope.generation > previous.generation) {
-    previous = retainTranscript
-      ? { ...initialConversation(envelope.generation), session: previous.session, messages: stopStreaming(previous.messages), tools: interruptTools(previous.tools), notices: previous.notices }
-      : initialConversation(envelope.generation);
+    const retained = transition.retainTranscript ? { session: previous.session, messages: stopStreaming(previous.messages), tools: interruptTools(previous.tools), notices: previous.notices } : {};
+    previous = {
+      ...initialConversation(envelope.generation), ...retained,
+      requestedSession: transition.selection?.session ?? (transition.retainTranscript ? previous.requestedSession : null),
+      connectionProfile: transition.selection?.profile ?? (transition.retainTranscript ? previous.connectionProfile : null),
+    };
   }
   if (envelope.generation !== previous.generation || envelope.sequence <= previous.sequence) return previous;
   let state = { ...previous, sequence: envelope.sequence };
   const p = record(envelope.payload), type = string(p.type);
   if (envelope.type === 'connection') {
-    const session = record(p.session);
-    state = { ...state, phase: p.phase === 'ready' ? 'ready' : 'connecting', session: typeof session.path === 'string' && typeof session.id === 'string' && typeof session.cwd === 'string' ? session as SessionRef : state.session };
-    if (p.state) state = applyMetadata(state, p.state);
+    const session = record(p.session), profile = record(p.profile);
+    state = { ...state, phase: p.phase === 'ready' ? 'ready' : 'connecting' };
+    if ((profile.name === null || typeof profile.name === 'string') && (profile.sessionRoot === null || typeof profile.sessionRoot === 'string')) state.connectionProfile = { name: profile.name, sessionRoot: profile.sessionRoot };
+    if (typeof session.path === 'string' && typeof session.id === 'string' && typeof session.cwd === 'string') {
+      if (!state.session && !state.requestedSession) state.session = { path: session.path, id: session.id, cwd: session.cwd };
+      state = applyMetadata(state, { ...record(p.state), sessionFile: session.path, sessionId: session.id, cwd: session.cwd });
+    } else if (p.state) state = applyMetadata(state, p.state);
     return state;
   }
   if (envelope.type === 'workspaceChanged') return { ...state, revision: state.revision + 1 };
@@ -79,7 +92,7 @@ export function reduceConversation(previous: ConversationState, envelope: GuiEnv
         state.messages.set(id, normalizeMessage(raw, id));
       }
     }
-    for (const [id, m] of old.messages) if (m.streaming && !used.has(id) && ![...state.messages.values()].some(v => sameMessageSlot(v.raw, m.raw))) state.messages.set(id, m);
+    for (const [id, message] of old.messages) if (message.streaming && !used.has(id)) state.messages.set(id, message);
     for (const [transport, id] of old.streamIds) if (state.messages.has(id)) state.streamIds.set(transport, id);
     const activeTools = new Set([...state.messages.values()].flatMap(message => message.content.map(record).filter(block => block.type === 'toolCall').map(block => string(block.id))));
     state.tools = new Map([...state.tools].filter(([id, tool]) => activeTools.has(id) || tool.phase === 'running'));

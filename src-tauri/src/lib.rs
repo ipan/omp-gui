@@ -38,6 +38,7 @@ struct JournalCache {
 struct AppState {
     supervisor: Arc<Supervisor>,
     executable: PathBuf,
+    credential_bridge: PathBuf,
     files: Mutex<FileState>,
     journal: Mutex<JournalCache>,
     catalog: Mutex<CatalogState>,
@@ -243,8 +244,18 @@ async fn resolve_file(
 ) -> AppResult<FileRef> {
     main_only(&window)?;
     let state = state.inner().clone();
-    blocking(move || state.files(generation, |f| f.resolve_file(generation, Path::new(&path))))
-        .await
+    blocking(move || {
+        let requested = Path::new(&path);
+        let resolved = if requested.is_absolute() {
+            requested.to_path_buf()
+        } else {
+            state.supervisor.context(generation)?.cwd.join(requested)
+        };
+        state.files(generation, |files| {
+            files.resolve_file(generation, &resolved)
+        })
+    })
+    .await
 }
 #[tauri::command]
 async fn grant_file_access(
@@ -456,9 +467,10 @@ async fn set_setting(
     blocking(move || {
         settings::set_setting(
             &state.executable,
+            &state.credential_bridge,
             &state.supervisor.context(generation)?,
             &key,
-            &value,
+            value,
         )
     })
     .await
@@ -527,9 +539,18 @@ pub fn run() {
         .setup(|app| {
             let executable =
                 omp::process::resolve_executable().map_err(|e| std::io::Error::other(e.message))?;
+            #[cfg(debug_assertions)]
+            let credential_bridge =
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/credential-bridge.ts");
+            #[cfg(not(debug_assertions))]
+            let credential_bridge = app
+                .path()
+                .resource_dir()?
+                .join("resources/credential-bridge.ts");
             let state = Arc::new(AppState {
                 supervisor: Arc::new(Supervisor::new(executable.clone())),
                 executable,
+                credential_bridge,
                 files: Mutex::new(FileState {
                     generation: None,
                     service: FileService::default(),

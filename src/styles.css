@@ -6,3 +6,39 @@
 .hljs-number,.hljs-attr,.hljs-variable{color:#ab8351}
 .hljs-comment,.hljs-quote{color:#9ba68e;font-style:italic}
 .empty-state>button{display:block;margin:16px auto 0}
+
+/* Bound the grid's single row to the viewport, not sidebar min-content. */
+html, body, #root {
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+.app {
+  max-height: 100dvh;
+  overflow: hidden;
+}
+.three-pane {
+  grid-template-rows: minmax(0, 1fr);
+  flex-basis: 0;
+}
+.three-pane > aside,
+.three-pane > section {
+  min-height: 0;
+  max-height: 100%;
+  overflow: hidden;
+}
+.session-list,
+.transcript {
+  min-height: 0;
+  flex-basis: 0;
+}
+.session-pane > :not(.session-list),
+.conversation-header,
+.composer-area {
+  flex-shrink: 0;
+}
+.runtime-profile {
+  margin: 5px 0 0;
+  color: #89977d;
+  font-size: 10px;
+}

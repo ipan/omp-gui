@@ -1,4 +1,5 @@
 pub(crate) mod access;
+mod external;
 mod watch;
 use crate::{
     contract::{AppError, AppResult, FileRef, PreviewInfo, TreeEntry, WorkspaceRoot},
@@ -9,7 +10,7 @@ use std::{
     collections::HashMap,
     io::Read,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
 #[derive(Default)]
@@ -19,6 +20,7 @@ pub struct FileService {
     previews: HashMap<String, PreviewHandle>,
     callback: Option<Arc<dyn Fn() + Send + Sync>>,
     watcher: Option<notify::RecommendedWatcher>,
+    external_cache: Mutex<Option<external::DocumentCache>>,
 }
 impl FileService {
     fn current(&self, generation: u64) -> AppResult<()> {
@@ -181,17 +183,33 @@ impl FileService {
     }
     pub fn open_external(&self, generation: u64, file: &FileRef) -> AppResult<()> {
         self.current(generation)?;
-        let root = self.root(&file.root_id)?;
-        // Revalidate the actual regular file through the capability before asking the OS to open it.
-        let _opened = root.open(file)?;
-        let path = std::fs::canonicalize(root.path.join(relative_path(&file.relative_path)?))
-            .map_err(io_error)?;
-        if !path.starts_with(&root.path) {
-            return Err(AppError::new(
-                "permissionDenied",
-                "External opening cannot leave the grant",
-            ));
-        }
+        let source = self.root(&file.root_id)?.open(file)?;
+        let path = {
+            let mut cache = self.external_cache.lock().map_err(|_| {
+                AppError::new(
+                    "cacheUnavailable",
+                    "The read-only document cache is unavailable",
+                )
+            })?;
+            if cache.is_none() {
+                let base = dirs::cache_dir().ok_or_else(|| {
+                    AppError::new(
+                        "cacheUnavailable",
+                        "The operating system did not provide a document cache location",
+                    )
+                })?;
+                *cache = Some(external::DocumentCache::new(&base)?);
+            }
+            cache
+                .as_mut()
+                .ok_or_else(|| {
+                    AppError::new(
+                        "cacheUnavailable",
+                        "The read-only document cache is unavailable",
+                    )
+                })?
+                .snapshot(source, &file.relative_path)?
+        };
         #[cfg(target_os = "macos")]
         let status = std::process::Command::new("/usr/bin/open")
             .arg("--")
@@ -211,7 +229,7 @@ impl FileService {
         if !status.success() {
             return Err(AppError::new(
                 "externalOpen",
-                "The operating system could not open this document",
+                "The operating system could not open this read-only document copy",
             ));
         }
         Ok(())
