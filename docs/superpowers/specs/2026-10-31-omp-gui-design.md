@@ -2,7 +2,7 @@
 
 Date: 2026-10-31
 
-Status: Architecture approved in conversation; written specification awaiting user review. Implementation has not started.
+Status: Architecture and written specification approved by the user on 2026-10-31. Implementation has not started.
 
 ## 1. Goal and decisions
 
@@ -104,6 +104,8 @@ Render the active conversation using OMP's reconstructed message APIs, not every
 ### Execution lifecycle
 
 Distinguish process startup, ready, working, yielded/background-active, settled, interrupted, error, and disconnected states. A successful prompt acknowledgement is admission, not completion. A single `agent_end` is not necessarily a fully settled session. Correlate prompt results to request IDs and use OMP's settled signal for complete quiescence.
+
+Dialog handling must already be active during extension startup, before awaiting protocol negotiation or declaring the conversation ready. The integration must not disable extension UI or automatically answer approvals to avoid startup waits.
 
 Drain stdout continuously, including during shutdown. Handle the negotiated transport framing and limits through the supported client rather than implementing an ad hoc JSONL decoder in React.
 
