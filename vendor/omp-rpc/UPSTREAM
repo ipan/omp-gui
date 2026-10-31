@@ -1,0 +1,12 @@
+Upstream: https://github.com/can1357/oh-my-pi
+Revision: 31147f9d1a76608549821c3759f8487b4d66c72d
+Release: v18.14.0
+Subtree: sdk/rust/omp-rpc
+License: MIT (upstream root LICENSE retained in this directory)
+Retrieved with GitHub CLI from the revision-pinned GitHub archive.
+
+Local compatibility changes:
+- EarlySender and Client::{spawn_with_events,from_io_with_events} expose the
+  existing transport sender/receiver before ready/protocol negotiation waits.
+- Startup UI and cancellation behavioral regressions in tests/startup_ui.rs.
+The generated wire schema, framing, codec, and OMP executable are unchanged.

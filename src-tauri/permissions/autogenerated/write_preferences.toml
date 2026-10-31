@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-write-preferences"
+description = "Enables the write_preferences command without any pre-configured scope."
+commands.allow = ["write_preferences"]
+
+[[permission]]
+identifier = "deny-write-preferences"
+description = "Denies the write_preferences command without any pre-configured scope."
+commands.deny = ["write_preferences"]

@@ -1,0 +1,32 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main",
+  "description": "Only the trusted main webview can use the narrow desktop bridge.",
+  "webviews": [
+    "main"
+  ],
+  "permissions": [
+    "core:default",
+    "allow-backend-info",
+    "allow-list-sessions",
+    "allow-subscribe-catalog",
+    "allow-select-session",
+    "allow-dispatch-action",
+    "allow-session-options",
+    "allow-list-workspace-roots",
+    "allow-list-directory",
+    "allow-grant-file-access",
+    "allow-resolve-file",
+    "allow-get-recent-files",
+    "allow-open-preview",
+    "allow-read-preview-chunk",
+    "allow-close-preview",
+    "allow-open-external",
+    "allow-open-url",
+    "allow-list-settings",
+    "allow-set-setting",
+    "allow-reset-setting",
+    "allow-read-preferences",
+    "allow-write-preferences"
+  ]
+}

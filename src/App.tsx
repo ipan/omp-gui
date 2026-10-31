@@ -1,0 +1,78 @@
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
+import * as bridge from './bridge/client';
+import { errorText, type AppPreferences, type GuiAction, type GuiEnvelope, type ProfileSelection, type SessionInfo, type SessionOptions } from './bridge/contract';
+import FilePane from './features/files/FilePane';
+import SessionPane from './features/sessions/SessionPane';
+import ConversationPane from './features/conversation/ConversationPane';
+import DialogHost from './features/conversation/DialogHost';
+import Modal from './features/conversation/Modal';
+import { answerableDialog, beginPrompt, initialConversation, reduceConversation, type ConversationState } from './features/conversation/state';
+import { record, string } from './features/conversation/normalize';
+import SettingsDialog from './features/settings/SettingsDialog';
+const defaults: AppPreferences = { paneWidths: [248, 720, 360], browserMode: 'tree', profile: { name: null, sessionRoot: null }, thinkingVisible: false };
+type SwitchRequest = { session: SessionInfo; profile: ProfileSelection };
+export default function App() {
+  const [preferences, setPreferences] = useState<AppPreferences>(defaults), [loaded, setLoaded] = useState(false), [sessions, setSessions] = useState<SessionInfo[]>([]), [loading, setLoading] = useState(false), [catalogError, setCatalogError] = useState('');
+  const [state, setState] = useState(initialConversation()), stateRef = useRef(state);
+  const [options, setOptions] = useState<SessionOptions | null>(null), [switching, setSwitching] = useState(false), [confirmSwitch, setConfirmSwitch] = useState<SwitchRequest | null>(null), [settingsOpen, setSettingsOpen] = useState(false), [error, setError] = useState(''), [selectedPath, setSelectedPath] = useState<string | null>(null), [controlsBusy, setControlsBusy] = useState(false);
+  const [backendVersion, setBackendVersion] = useState('');
+  const selection = useRef(0), listEpoch = useRef(0), mounted = useRef(true), shell = useRef<HTMLDivElement>(null), preferencesRef = useRef(preferences);
+  const lastRequest = useRef<SwitchRequest | null>(null);
+  const applyState = useCallback((update: (state: ConversationState) => ConversationState) => { if (!mounted.current) return; const next = update(stateRef.current); stateRef.current = next; setState(next); }, []);
+  const reportError = useCallback((e: unknown) => setError(errorText(e)), []);
+  useEffect(() => { mounted.current = true; void bridge.readPreferences().then(p => { if (mounted.current) { preferencesRef.current = p; setPreferences(p); } }, reportError).finally(() => { if (mounted.current) setLoaded(true); }); return () => { mounted.current = false; }; }, [reportError]);
+  useEffect(() => { let active = true; void bridge.backendVersion().then(version => { if (active) setBackendVersion(version); }, reportError); return () => { active = false; }; }, [reportError]);
+  const updatePreferences = useCallback((next: AppPreferences) => { preferencesRef.current = next; setPreferences(next); }, []);
+  useEffect(() => { if (!loaded) return; const timer = window.setTimeout(() => { void bridge.writePreferences(preferences).catch(reportError); }, 350); return () => clearTimeout(timer); }, [preferences, loaded, reportError]);
+  const refresh = useCallback(async (profile = preferencesRef.current.profile) => { const epoch = ++listEpoch.current; setLoading(true); setCatalogError(''); try { const items = await bridge.listSessions(profile); if (epoch === listEpoch.current && mounted.current) setSessions(items); return items; } catch (e) { if (epoch === listEpoch.current) setCatalogError(errorText(e)); throw e; } finally { if (epoch === listEpoch.current && mounted.current) setLoading(false); } }, []);
+  useEffect(() => { if (!loaded) return; void refresh().catch(() => {}); let stop: (() => void) | undefined, active = true, timer: number | undefined; void bridge.subscribeCatalog(() => { clearTimeout(timer); timer = window.setTimeout(() => { void refresh().catch(() => {}); }, 180); }).then(unsubscribe => { if (active) stop = unsubscribe; else unsubscribe(); }, reportError); return () => { active = false; stop?.(); clearTimeout(timer); }; }, [loaded, refresh, reportError]);
+  const receive = useCallback((event: GuiEnvelope, resumingPath?: string) => { if (event.type === 'catalogChanged') { void refresh().catch(() => {}); return; } applyState(s => reduceConversation(s, event, !!resumingPath && s.session?.path === resumingPath)); }, [applyState, refresh]);
+  const select = useCallback(async (request: SwitchRequest, confirmed = false) => {
+    const attempt = ++selection.current;
+    lastRequest.current = request;
+    setSwitching(true); setError('');
+    try {
+      await bridge.selectSession(request.profile, request.session.path, confirmed, event => { if (event.type === 'connection' && event.generation > stateRef.current.generation && attempt !== selection.current) return; receive(event, request.session.path); });
+      if (mounted.current && attempt === selection.current) { updatePreferences({ ...preferencesRef.current, profile: request.profile }); setConfirmSwitch(null); void refresh(request.profile).catch(() => {}); }
+    } catch (e) { if (record(e).code === 'confirmationRequired') setConfirmSwitch(request); else reportError(e); }
+    finally { if (mounted.current && attempt === selection.current) setSwitching(false); }
+  }, [receive, refresh, reportError, updatePreferences]);
+  useEffect(() => { setSelectedPath(null); setOptions(null); }, [state.generation]);
+  useEffect(() => { const generation = state.generation; if (!generation || state.phase === 'connecting' || state.phase === 'disconnected') return; let active = true; void bridge.sessionOptions(generation).then(next => { if (active && stateRef.current.generation === generation) setOptions(next); }, e => { if (active) reportError(e); }); return () => { active = false; }; }, [state.generation, state.phase === 'connecting', state.phase === 'settled', state.phase === 'disconnected', reportError]);
+  const action = useCallback(async (value: GuiAction) => { const generation = stateRef.current.generation; if (!generation) throw new Error('Select a session first'); await bridge.dispatchAction(generation, value); }, []);
+  const send = useCallback(async (text: string) => { const requestId = crypto.randomUUID(), generation = stateRef.current.generation; applyState(s => beginPrompt(s, requestId)); try { await bridge.dispatchAction(generation, { type: 'sendPrompt', requestId, text }); return true; } catch (e) { if (stateRef.current.generation === generation) applyState(s => { const pendingPromptIds = new Set(s.pendingPromptIds); pendingPromptIds.delete(requestId); return { ...s, pendingPromptIds, phase: 'error', error: errorText(e) }; }); return false; } }, [applyState]);
+  const answer = useCallback(async (id: string, value: unknown) => { const current = stateRef.current, generation = current.generation; if (!answerableDialog(current, id) && !(current.dialogs.has(id) && record(value).timedOut === true)) throw new Error('This request was cancelled or expired.'); await bridge.dispatchAction(generation, { type: 'answerDialog', requestId: id, answer: value }); if (stateRef.current.generation === generation) applyState(s => { const dialogs = new Map(s.dialogs); dialogs.delete(id); return { ...s, dialogs }; }); }, [applyState]);
+  const control = async (value: GuiAction) => { const generation = stateRef.current.generation; setControlsBusy(true); try { await action(value); const next = await bridge.sessionOptions(generation); if (stateRef.current.generation === generation) { setOptions(next); applyState(s => ({ ...s, metadata: { ...s.metadata, ...next.state } })); } } catch (e) { reportError(e); } finally { setControlsBusy(false); } };
+  const profile = async (next: ProfileSelection) => { if (next.name === preferencesRef.current.profile.name && next.sessionRoot === preferencesRef.current.profile.sessionRoot) return; const items = await bridge.listSessions(next); if (items.length && stateRef.current.generation) { setSettingsOpen(false); await select({ session: items[0], profile: next }); } else { updatePreferences({ ...preferencesRef.current, profile: next }); await refresh(next); } };
+  useEffect(() => { const key = (e: globalThis.KeyboardEvent) => { if ((e.metaKey || e.ctrlKey) && e.key === ',') { e.preventDefault(); setSettingsOpen(value => !value); } }; document.addEventListener('keydown', key); return () => document.removeEventListener('keydown', key); }, []);
+  const resize = (divider: number, delta: number, initial = preferencesRef.current.paneWidths) => {
+    const available = shell.current?.clientWidth ?? initial.reduce((sum, width) => sum + width, 0);
+    const left = divider === 0 ? Math.max(200, Math.min(420, initial[0] + delta, available - initial[2] - 420)) : initial[0];
+    const right = divider === 1 ? Math.max(270, Math.min(700, initial[2] - delta, available - left - 420)) : initial[2];
+    updatePreferences({ ...preferencesRef.current, paneWidths: [left, Math.max(360, available - left - right - 12), right] });
+  };
+  const startResize = (event: PointerEvent<HTMLDivElement>, divider: number) => { event.preventDefault(); event.currentTarget.setPointerCapture(event.pointerId); const initial = [...preferencesRef.current.paneWidths] as [number, number, number], start = event.clientX; const element = event.currentTarget; document.body.classList.add('is-resizing'); const move = (e: globalThis.PointerEvent) => resize(divider, e.clientX - start, initial); const end = () => { element.removeEventListener('pointermove', move); element.removeEventListener('pointerup', end); element.removeEventListener('pointercancel', end); document.body.classList.remove('is-resizing'); }; element.addEventListener('pointermove', move); element.addEventListener('pointerup', end); element.addEventListener('pointercancel', end); };
+  const resizeKey = (event: KeyboardEvent<HTMLDivElement>, divider: number) => { if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') { event.preventDefault(); resize(divider, (event.key === 'ArrowRight' ? 1 : -1) * (event.shiftKey ? 40 : 10)); } };
+  const reconnect = () => {
+    const current = stateRef.current.session;
+    if (current) {
+      const session = sessions.find(s => s.path === current.path) ?? { ...current, title: string(stateRef.current.metadata.sessionName) || 'Conversation', modifiedMs: Date.now(), status: null, additionalDirectories: [], problem: null };
+      void select({ session, profile: preferencesRef.current.profile }, true);
+    } else if (lastRequest.current) void select(lastRequest.current, true);
+  };
+  const activeDialog = [...state.dialogs.values()][0];
+  return <div className="app">
+    <div className="window-toolbar" data-tauri-drag-region><span className="toolbar-caption">A workspace for thoughtful work</span><div className="toolbar-actions"><span className="backend-version">{backendVersion ? `OMP ${backendVersion}` : 'OMP · checking backend…'}</span><button onClick={() => setSettingsOpen(true)} aria-label="Settings">Settings <kbd>⌘,</kbd></button></div></div>
+    {error && <div className="app-error" role="alert"><span>{error}</span><button aria-label="Dismiss error" onClick={() => setError('')}>×</button></div>}
+    <main className="three-pane" ref={shell} style={{ gridTemplateColumns: `minmax(200px, ${preferences.paneWidths[0]}px) 6px minmax(360px, 1fr) 6px minmax(270px, ${preferences.paneWidths[2]}px)` }}>
+      <SessionPane sessions={sessions} selectedPath={state.session?.path ?? null} profile={preferences.profile} loading={loading || !loaded} switching={switching} error={catalogError} onSelect={session => void select({ session, profile: preferences.profile })} onRefresh={() => void refresh().catch(() => {})} onSettings={() => setSettingsOpen(true)} />
+      <div className="pane-divider" role="separator" aria-orientation="vertical" aria-label="Resize sessions pane" aria-valuemin={200} aria-valuemax={420} aria-valuenow={preferences.paneWidths[0]} tabIndex={0} onPointerDown={e => startResize(e, 0)} onKeyDown={e => resizeKey(e, 0)} />
+      <ConversationPane state={state} options={options} thinkingVisible={preferences.thinkingVisible} onThinkingVisible={value => updatePreferences({ ...preferencesRef.current, thinkingVisible: value })} onSend={send} onStop={() => void action({ type: 'abort' }).catch(reportError)} onModel={(provider, modelId) => void control({ type: 'setModel', provider, modelId })} onThinking={level => void control({ type: 'setThinking', level })} onReconnect={reconnect} onPath={setSelectedPath} onError={reportError} controlsBusy={controlsBusy} />
+      <div className="pane-divider" role="separator" aria-orientation="vertical" aria-label="Resize files pane" aria-valuemin={270} aria-valuemax={700} aria-valuenow={preferences.paneWidths[2]} tabIndex={0} onPointerDown={e => startResize(e, 1)} onKeyDown={e => resizeKey(e, 1)} />
+      <FilePane generation={state.session && !['connecting', 'disconnected'].includes(state.phase) ? state.generation : null} mode={preferences.browserMode} onModeChange={mode => updatePreferences({ ...preferencesRef.current, browserMode: mode })} selectedPath={selectedPath} revision={state.revision} />
+    </main>
+    {settingsOpen && !activeDialog && !confirmSwitch && <SettingsDialog generation={state.generation && state.phase !== 'connecting' && state.phase !== 'disconnected' ? state.generation : null} preferences={preferences} onProfile={profile} onPreferences={updatePreferences} onClose={() => setSettingsOpen(false)} />}
+    {confirmSwitch && !activeDialog && <Modal title="Stop active work and switch?" onClose={() => { if (!switching) setConfirmSwitch(null); }}><div className="modal-body"><p>OMP is still working or has background activity. Switching will stop the current run before opening <strong>{confirmSwitch.session.title}</strong>.</p><p className="muted">Cancel leaves the current conversation and its tools running.</p></div><footer className="modal-footer"><button onClick={() => setConfirmSwitch(null)} disabled={switching}>Keep current session</button><button className="danger" disabled={switching} onClick={() => void select(confirmSwitch, true)}>{switching ? 'Stopping & switching…' : 'Stop & switch'}</button></footer></Modal>}
+    {activeDialog && <DialogHost key={`${state.generation}:${activeDialog.id}`} dialog={activeDialog} onAnswer={answer} />}
+  </div>;
+}
