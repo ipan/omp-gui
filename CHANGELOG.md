@@ -18,6 +18,7 @@
 - Accepted the bundled CLI's actual `omp/18.14.0` version output while retaining exact-version enforcement.
 - Kept distinct live transcript IDs separate even when timestamps/content collide; disclosed sibling-journal identity changes during initial resume.
 - Preserved catalog watchers after cancelled scope changes; reconnect uses the active runtime profile without overwriting discovery preferences.
+- Matched active sessions by unique identity when macOS path aliases differ, scoped to the profile request that produced the catalog; exact paths remain preferred.
 - Resolved relative conversation file paths against the session's actual working directory.
 - Bounded pane layout to the native viewport so the composer remains visible and panes scroll independently.
 - Replaced mutable-path OS opening with vetted private snapshots; executable/launcher dispatch is refused.

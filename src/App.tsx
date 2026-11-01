@@ -13,8 +13,12 @@ import SettingsDialog from './features/settings/SettingsDialog';
 const defaults: AppPreferences = { paneWidths: [248, 720, 360], browserMode: 'tree', profile: { name: null, sessionRoot: null }, thinkingVisible: false };
 type SwitchRequest = SessionSelection;
 export default function App() {
-  const [preferences, setPreferences] = useState<AppPreferences>(defaults), [loaded, setLoaded] = useState(false), [sessions, setSessions] = useState<SessionInfo[]>([]), [loading, setLoading] = useState(false), [catalogError, setCatalogError] = useState('');
+  const [preferences, setPreferences] = useState<AppPreferences>(defaults), [loaded, setLoaded] = useState(false), [loading, setLoading] = useState(false), [catalogError, setCatalogError] = useState('');
+  const [catalog, setCatalog] = useState<{ sessions: SessionInfo[]; profile: ProfileSelection | null }>({ sessions: [], profile: null });
+  const { sessions, profile: catalogProfile } = catalog;
   const [state, setState] = useState(initialConversation()), stateRef = useRef(state);
+  const [selectedProfileRequest, setSelectedProfileRequest] = useState<{ generation: number; profile: ProfileSelection } | null>(null);
+  const selectedProfileForSession = selectedProfileRequest?.generation === state.generation ? selectedProfileRequest.profile : null;
   const [loadCatalog] = useState(() => createCatalogLoader(bridge.listSessions));
   const [options, setOptions] = useState<SessionOptions | null>(null), [switching, setSwitching] = useState(false), [confirmSwitch, setConfirmSwitch] = useState<SwitchRequest | null>(null), [pendingFolder, setPendingFolder] = useState<string | null>(null), [settingsOpen, setSettingsOpen] = useState(false), [error, setError] = useState(''), [selectedPath, setSelectedPath] = useState<string | null>(null), [selectionRequest, setSelectionRequest] = useState(0), [controlsBusy, setControlsBusy] = useState(false);
   const requestFileOpen = useCallback((path: string) => { setSelectedPath(path); setSelectionRequest(request => request + 1); }, []);
@@ -27,16 +31,16 @@ export default function App() {
   useEffect(() => { let active = true; void bridge.backendVersion().then(version => { if (active) setBackendVersion(version); }, reportError); return () => { active = false; }; }, [reportError]);
   const updatePreferences = useCallback((next: AppPreferences) => { preferencesRef.current = next; setPreferences(next); }, []);
   useEffect(() => { if (!loaded) return; const timer = window.setTimeout(() => { void bridge.writePreferences(preferences).catch(reportError); }, 350); return () => clearTimeout(timer); }, [preferences, loaded, reportError]);
-  const refresh = useCallback(async (profile = preferencesRef.current.profile) => { const epoch = ++listEpoch.current; setLoading(true); setCatalogError(''); try { const items = await loadCatalog(profile); if (epoch === listEpoch.current && mounted.current) setSessions(items); return items; } catch (e) { if (epoch === listEpoch.current) setCatalogError(errorText(e)); throw e; } finally { if (epoch === listEpoch.current && mounted.current) setLoading(false); } }, [loadCatalog]);
+  const refresh = useCallback(async (profile = preferencesRef.current.profile) => { const epoch = ++listEpoch.current; setLoading(true); setCatalogError(''); try { const items = await loadCatalog(profile); if (epoch === listEpoch.current && mounted.current) setCatalog({ sessions: items, profile }); return items; } catch (e) { if (epoch === listEpoch.current) setCatalogError(errorText(e)); throw e; } finally { if (epoch === listEpoch.current && mounted.current) setLoading(false); } }, [loadCatalog]);
   useEffect(() => { if (!loaded) return; void refresh().catch(() => {}); let stop: (() => void) | undefined, active = true, timer: number | undefined; void bridge.subscribeCatalog(() => { clearTimeout(timer); timer = window.setTimeout(() => { void refresh().catch(() => {}); }, 180); }).then(unsubscribe => { if (active) stop = unsubscribe; else unsubscribe(); }, reportError); return () => { active = false; stop?.(); clearTimeout(timer); }; }, [loaded, refresh, reportError]);
   const receive = useCallback((event: GuiEnvelope, request?: SwitchRequest) => { if (event.type === 'catalogChanged') { void refresh().catch(() => {}); return; } applyState(s => reduceConversation(s, event, { selection: request, retainTranscript: !!request && s.session?.path === request.session.path })); }, [applyState, refresh]);
-  const select = useCallback(async (request: SwitchRequest, confirmed = false, discoveryProfile = request.profile) => {
+  const select = useCallback(async (request: SwitchRequest, confirmed = false, discoveryProfile = request.profile, activeProfileRequest = request.profile) => {
     const attempt = ++selection.current;
     lastRequest.current = request;
     setSwitching(true); setError('');
     try {
-      await bridge.selectSession(request.profile, request.session.path, confirmed, event => { if (event.type === 'connection' && event.generation > stateRef.current.generation && attempt !== selection.current) return; receive(event, request); });
-      if (mounted.current && attempt === selection.current) { updatePreferences({ ...preferencesRef.current, profile: discoveryProfile }); setConfirmSwitch(null); void refresh(discoveryProfile).catch(() => {}); }
+      const token = await bridge.selectSession(request.profile, request.session.path, confirmed, event => { if (event.type === 'connection' && event.generation > stateRef.current.generation && attempt !== selection.current) return; if (event.type === 'connection' && record(event.payload).phase === 'connecting') setSelectedProfileRequest({ generation: event.generation, profile: activeProfileRequest }); receive(event, request); });
+      if (mounted.current && attempt === selection.current) { updatePreferences({ ...preferencesRef.current, profile: discoveryProfile }); setSelectedProfileRequest({ generation: token.generation, profile: activeProfileRequest }); setConfirmSwitch(null); void refresh(discoveryProfile).catch(() => {}); }
     } catch (e) { if (record(e).code === 'confirmationRequired') setConfirmSwitch(request); else reportError(e); }
     finally { if (mounted.current && attempt === selection.current) setSwitching(false); }
   }, [receive, refresh, reportError, updatePreferences]);
@@ -44,13 +48,14 @@ export default function App() {
     const attempt = ++selection.current, profile = preferencesRef.current.profile;
     setSwitching(true); setError(''); setPendingFolder(null); lastRequest.current = null;
     try {
-      await bridge.startFolderSession(profile, cwd, confirmed, event => {
+      const token = await bridge.startFolderSession(profile, cwd, confirmed, event => {
         if (event.type === 'connection' && event.generation > stateRef.current.generation && attempt !== selection.current) return;
+        if (event.type === 'connection' && record(event.payload).phase === 'connecting') setSelectedProfileRequest({ generation: event.generation, profile });
         receive(event);
       });
       if (mounted.current && attempt === selection.current) {
         lastRequest.current = null;
-        updatePreferences({ ...preferencesRef.current, profile });
+        setSelectedProfileRequest({ generation: token.generation, profile });
         setConfirmSwitch(null); setPendingFolder(null);
         void refresh(profile).catch(() => {});
       }
@@ -97,14 +102,17 @@ export default function App() {
   const resizeKey = (event: KeyboardEvent<HTMLDivElement>, divider: number) => { if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') { event.preventDefault(); resize(divider, (event.key === 'ArrowRight' ? 1 : -1) * (event.shiftKey ? 40 : 10)); } };
   const reconnect = () => {
     const request = resumeSessionRequest(stateRef.current, lastRequest.current);
-    if (request) void select(request, true, preferencesRef.current.profile);
+    if (request) {
+      const activeProfileRequest = selectedProfileRequest?.generation === stateRef.current.generation ? selectedProfileRequest.profile : request.profile;
+      void select(request, true, preferencesRef.current.profile, activeProfileRequest);
+    }
   };
   const activeDialog = [...state.dialogs.values()][0];
   return <div className="app">
     <div className="window-toolbar" data-tauri-drag-region><span className="toolbar-caption">A workspace for thoughtful work</span><div className="toolbar-actions"><span className="backend-version">{backendVersion ? `OMP ${backendVersion}` : 'OMP · checking backend…'}</span><button onClick={() => setSettingsOpen(true)} aria-label="Settings">Settings <kbd>⌘,</kbd></button></div></div>
     {error && <div className="app-error" role="alert"><span>{error}</span><button aria-label="Dismiss error" onClick={() => setError('')}>×</button></div>}
     <main className="three-pane" ref={shell} style={{ gridTemplateColumns: `minmax(200px, ${preferences.paneWidths[0]}px) 6px minmax(360px, 1fr) 6px minmax(270px, ${preferences.paneWidths[2]}px)` }}>
-      <SessionPane sessions={sessions} selectedPath={state.session?.path ?? null} profile={preferences.profile} loading={loading || !loaded} switching={switching || pendingFolder !== null} error={catalogError} onSelect={session => void select({ session, profile: preferences.profile })} onRefresh={() => void refresh().catch(() => {})} onSettings={() => setSettingsOpen(true)} onOpenFolder={() => void openFolder()} />
+      <SessionPane sessions={sessions} selectedPath={state.session?.path ?? null} selectedSessionId={state.session?.id ?? null} selectedProfileRequest={selectedProfileForSession} sessionsProfile={catalogProfile} profile={preferences.profile} loading={loading || !loaded} switching={switching || pendingFolder !== null} error={catalogError} onSelect={session => void select({ session, profile: preferences.profile })} onRefresh={() => void refresh().catch(() => {})} onSettings={() => setSettingsOpen(true)} onOpenFolder={() => void openFolder()} />
       <div className="pane-divider" role="separator" aria-orientation="vertical" aria-label="Resize sessions pane" aria-valuemin={200} aria-valuemax={420} aria-valuenow={preferences.paneWidths[0]} tabIndex={0} onPointerDown={e => startResize(e, 0)} onKeyDown={e => resizeKey(e, 0)} />
       <ConversationPane state={state} options={options} thinkingVisible={preferences.thinkingVisible} onThinkingVisible={value => updatePreferences({ ...preferencesRef.current, thinkingVisible: value })} onSend={send} onStop={() => void action({ type: 'abort' }).catch(reportError)} onModel={(provider, modelId) => void control({ type: 'setModel', provider, modelId })} onThinking={level => void control({ type: 'setThinking', level })} onReconnect={reconnect} onPath={requestFileOpen} onError={reportError} controlsBusy={controlsBusy} />
       <div className="pane-divider" role="separator" aria-orientation="vertical" aria-label="Resize files pane" aria-valuemin={270} aria-valuemax={700} aria-valuenow={preferences.paneWidths[2]} tabIndex={0} onPointerDown={e => startResize(e, 1)} onKeyDown={e => resizeKey(e, 1)} />
