@@ -25,6 +25,7 @@
 - Queued prompt commands through the typed SDK API rather than the host-reply enum; completed locally handled commands without leaving the composer stuck.
 - Retained freeform edit arguments when execution-progress events omit them, and preserved explicit default-profile identity across reconnects.
 - Applied native-addon entitlements to local ad-hoc sidecars as well as Developer ID builds; full CLI startup now catches failures hidden by `--version`.
+- Excluded nested Git worktrees and dependency trees from root-level Vitest discovery.
 
 ### Verification boundaries
 
