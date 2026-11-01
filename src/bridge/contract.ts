@@ -8,6 +8,8 @@ export type WorkspaceRoot = { id: string; path: string; available: boolean };
 export type FileRef = { rootId: string; relativePath: string };
 export type TreeEntry = { file: FileRef; name: string; kind: 'file' | 'directory' | 'symlink' };
 export type RecentFile = { path: string; latestTime: number; order: number; operations: Array<'read' | 'created' | 'edited'>; status: 'available' | 'missing' | 'permissionRequired' };
+export type FileMetadata = { name: string; size: number; modifiedMs: number };
+
 export type PreviewInfo = { id: string; name: string; size: number; kind: 'text' | 'markdown' | 'html' | 'pdf' | 'external' | 'binary'; mime: string; modifiedMs: number; assetBase?: string };
 export type SettingRow = { key: string; value?: unknown; type: unknown; description: string; redacted: boolean; credential: boolean; globalValue?: unknown; projectValue?: unknown };
 export type SettingWrite = { key: string; value: unknown; overriddenBy?: string };

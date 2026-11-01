@@ -2,7 +2,7 @@ pub(crate) mod access;
 mod external;
 mod watch;
 use crate::{
-    contract::{AppError, AppResult, FileRef, PreviewInfo, TreeEntry, WorkspaceRoot},
+    contract::{AppError, AppResult, FileMetadata, FileRef, PreviewInfo, TreeEntry, WorkspaceRoot},
     preview::{PreviewHandle, resources},
 };
 use access::{Root, io_error, relative_path};
@@ -153,6 +153,24 @@ impl FileService {
             "Choose Grant access to explicitly add this file's folder",
         ))
     }
+    pub fn file_metadata(&self, generation: u64, file: &FileRef) -> AppResult<FileMetadata> {
+        self.current(generation)?;
+        let opened = self.root(&file.root_id)?.open(file)?;
+        let metadata = opened.metadata().map_err(io_error)?;
+        let name = relative_path(&file.relative_path)?
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| AppError::new("unsupportedPath", "A filename is not valid UTF-8"))?
+            .to_owned();
+        let modified_ms = metadata
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(cap_std::time::SystemClock::UNIX_EPOCH).ok())
+            .map(|duration| duration.as_millis().min(u64::MAX as u128) as u64)
+            .unwrap_or(0);
+        Ok(FileMetadata { name, size: metadata.len(), modified_ms })
+    }
+
     pub fn open_preview(&mut self, generation: u64, file: &FileRef) -> AppResult<PreviewInfo> {
         self.current(generation)?;
         let opened = self.root(&file.root_id)?.open(file)?;

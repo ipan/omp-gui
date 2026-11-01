@@ -104,6 +104,14 @@ pub struct FileRef {
 }
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct FileMetadata {
+    pub name: String,
+    pub size: u64,
+    pub modified_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TreeEntry {
     pub file: FileRef,
     pub name: String,

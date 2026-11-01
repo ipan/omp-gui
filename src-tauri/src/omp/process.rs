@@ -150,6 +150,24 @@ pub(super) fn resume_command(
     configure_profile(&mut command, profile);
     command
 }
+pub(super) fn new_session_command(
+    executable: &Path,
+    profile: &ProfileSelection,
+    cwd: &Path,
+) -> Command {
+    let mut command = Command::new(executable);
+    command.current_dir(cwd).args(["--mode", "rpc-ui"]);
+    if profile.session_root.is_some() {
+        if let Some(root) = crate::sessions::roots::current(profile)
+            .ok()
+            .and_then(|roots| roots.session_roots.into_iter().next())
+        {
+            command.arg("--session-dir").arg(root);
+        }
+    }
+    configure_profile(&mut command, profile);
+    command
+}
 
 #[cfg(test)]
 mod tests {
@@ -263,5 +281,37 @@ mod tests {
             session_root: None,
         };
         assert!(effective_profile(&invalid, &env).is_err());
+    }
+    #[test]
+    fn fresh_session_command_uses_workspace_cwd_without_resume() {
+        let cwd = Path::new("/selected/workspace");
+        let command = new_session_command(
+            Path::new("/omp"),
+            &ProfileSelection::default(),
+            cwd,
+        );
+        assert_eq!(command.get_current_dir(), Some(cwd));
+        let args: Vec<_> = command
+            .get_args()
+            .map(|argument| argument.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(args, ["--mode", "rpc-ui"]);
+    }
+    #[test]
+    fn fresh_session_command_uses_custom_session_root() {
+        let cwd = Path::new("/selected/workspace");
+        let profile = ProfileSelection {
+            name: Some("work".into()),
+            session_root: Some("/sessions/custom".into()),
+        };
+        let command = new_session_command(Path::new("/omp"), &profile, cwd);
+        let args: Vec<_> = command
+            .get_args()
+            .map(|argument| argument.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args,
+            ["--mode", "rpc-ui", "--session-dir", "/sessions/custom"]
+        );
     }
 }

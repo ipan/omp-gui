@@ -1,4 +1,7 @@
-use omp_gui_lib::{contract::FileRef, workspace::FileService};
+use omp_gui_lib::{
+    contract::{FileMetadata, FileRef},
+    workspace::FileService,
+};
 use std::fs;
 
 #[test]
@@ -112,4 +115,51 @@ fn absolute_symlinks_are_resolved_only_when_the_target_remains_in_the_grant() {
         b"inside"
     );
     assert!(service.open_preview(1, &file("outside-link")).is_err());
+}
+#[test]
+fn file_metadata_reports_authorized_attributes_and_rejects_escape() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("root");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("notes.txt"), b"content").unwrap();
+    fs::write(temp.path().join("secret.txt"), b"secret").unwrap();
+    let mut service = FileService::default();
+    let roots = service.reset(12, vec![root.clone()]).unwrap();
+    let file = FileRef {
+        root_id: roots[0].id.clone(),
+        relative_path: "notes.txt".into(),
+    };
+    let metadata: FileMetadata = service.file_metadata(12, &file).unwrap();
+    assert_eq!(metadata.name, "notes.txt");
+    assert_eq!(metadata.size, 7);
+    assert!(metadata.modified_ms > 0);
+    assert!(
+        service
+            .file_metadata(
+                12,
+                &FileRef {
+                    root_id: roots[0].id.clone(),
+                    relative_path: "../secret.txt".into(),
+                },
+            )
+            .is_err()
+    );
+    assert!(service.file_metadata(11, &file).is_err());
+
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(temp.path().join("secret.txt"), root.join("outside-link"))
+            .unwrap();
+        assert!(
+            service
+                .file_metadata(
+                    12,
+                    &FileRef {
+                        root_id: roots[0].id.clone(),
+                        relative_path: "outside-link".into(),
+                    },
+                )
+                .is_err()
+        );
+    }
 }

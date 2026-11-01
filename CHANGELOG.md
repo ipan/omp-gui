@@ -11,6 +11,7 @@
 - Read-only text/source, isolated Markdown/HTML, and PDF page/zoom/search/text-layer viewers; Office formats use explicit external read-only copies.
 - Scoped OMP settings UI and separate persisted presentation preferences. Credentials use a trusted short-lived SDK helper and private RPC input rather than subprocess arguments.
 - Release-pinned OMP executable fetching with checksums, vendored matching Rust client, and macOS signing/notarization tooling.
+- Added slash-command and workspace-file composer suggestions, fresh sessions from chosen folders, conversation-wide completed-output collapse, and metadata-first file selection with double-click preview and Back navigation.
 
 ### Corrected during integration
 

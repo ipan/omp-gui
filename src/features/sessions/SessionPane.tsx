@@ -1,13 +1,13 @@
 import { useMemo, useState } from 'react';
 import type { ProfileSelection, SessionInfo } from '../../bridge/contract';
-export default function SessionPane({ sessions, selectedPath, profile, loading, switching, error, onSelect, onRefresh, onSettings }: { sessions: SessionInfo[]; selectedPath: string | null; profile: ProfileSelection; loading: boolean; switching: boolean; error: string; onSelect: (session: SessionInfo) => void; onRefresh: () => void; onSettings: () => void }) {
+export default function SessionPane({ sessions, selectedPath, profile, loading, switching, error, onSelect, onRefresh, onSettings, onOpenFolder }: { sessions: SessionInfo[]; selectedPath: string | null; profile: ProfileSelection; loading: boolean; switching: boolean; error: string; onSelect: (session: SessionInfo) => void; onRefresh: () => void; onSettings: () => void; onOpenFolder: () => void }) {
   const [query, setQuery] = useState(''), [project, setProject] = useState('');
   const projects = useMemo(() => [...new Set(sessions.map(s => s.cwd))].sort(), [sessions]);
   const selectedProject = projects.includes(project) ? project : '';
   const filtered = useMemo(() => sessions.filter(s => (!selectedProject || s.cwd === selectedProject) && `${s.title} ${s.cwd} ${s.status ?? ''}`.toLowerCase().includes(query.toLowerCase())).sort((a, b) => b.modifiedMs - a.modifiedMs), [sessions, query, selectedProject]);
   return <aside className="session-pane" aria-label="Sessions">
     <div className="brand"><span className="brand-mark">O</span><span>omp<span className="brand-subtitle">DESKTOP</span></span><button className="icon-button" onClick={onSettings} aria-label="Open settings" title="Settings (⌘,)">⚙</button></div>
-    <div className="session-section-label"><span className="eyebrow">CONVERSATIONS</span><button className="icon-button" onClick={onRefresh} disabled={loading} aria-label="Refresh sessions">↻</button></div>
+    <div className="session-section-label"><span className="eyebrow">CONVERSATIONS</span><div><button className="icon-button" onClick={onRefresh} disabled={loading || switching} aria-label="Refresh sessions">↻</button><button className="open-folder-button" onClick={onOpenFolder} disabled={switching}>Open Folder…</button></div></div>
     <div className="session-filters">
       <label className="search-field"><span aria-hidden="true">⌕</span><input type="search" aria-label="Search sessions" placeholder="Search sessions" value={query} onChange={e => setQuery(e.target.value)} /></label>
       <label className="project-filter"><span className="sr-only">Filter by project</span><select aria-label="Filter by project" value={projects.includes(project) ? project : ''} onChange={e => setProject(e.target.value)}><option value="">All projects · {projects.length}</option>{projects.map(path => <option value={path} key={path}>{path}</option>)}</select></label>

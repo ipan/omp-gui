@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { GuiEnvelope } from '../../bridge/contract';
-import { initialConversation, reduceConversation, beginPrompt, answerableDialog } from './state';
+import { initialConversation, reduceConversation, beginPrompt, answerableDialog, type ConversationState } from './state';
 const event = (payload: unknown, sequence = 1, generation = 2): GuiEnvelope => ({ generation, sequence, type: 'backend', payload });
 describe('conversation lifecycle', () => {
   it('rejects stale generations and duplicate sequence frames', () => {
@@ -162,5 +162,19 @@ describe('conversation lifecycle', () => {
     state = reduceConversation(state, event({ type: 'message_start', messageId: 'rpc-b', message: second }, 2));
     state = reduceConversation(state, event({ type: 'history', messages: [first] }, 3));
     expect([...state.messages.values()].map(message => message.raw)).toEqual([first, second]);
+  });
+  it('stores command catalog updates and clears them on a new generation', () => {
+    const commands = [{ name: 'review', source: 'builtin', aliases: ['check'], description: 'Review code', input: { hint: 'target' }, subcommands: [{ name: 'status', description: 'Current status', usage: '/review status' }] }];
+    let state = reduceConversation(initialConversation(2), event({ type: 'available_commands_update', commands }, 1));
+    expect(state.availableCommands).toEqual(commands);
+    state = reduceConversation(state, { ...event({ phase: 'connecting' }, 1, 3), type: 'connection' });
+    expect(state.availableCommands).toEqual([]);
+  });
+  it('marks the conversation and running tools failed on a backend error', () => {
+    let state: ConversationState = { ...initialConversation(2), phase: 'working', tools: new Map([['tool', { id: 'tool', name: 'read', args: {}, phase: 'running' }]]) };
+    state = reduceConversation(state, event({ type: 'error', message: 'Backend failed' }, 1));
+    expect(state.phase).toBe('error');
+    expect(state.error).toBe('Backend failed');
+    expect(state.tools.get('tool')?.phase).toBe('interrupted');
   });
 });

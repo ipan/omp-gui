@@ -16,7 +16,8 @@ export default function App() {
   const [preferences, setPreferences] = useState<AppPreferences>(defaults), [loaded, setLoaded] = useState(false), [sessions, setSessions] = useState<SessionInfo[]>([]), [loading, setLoading] = useState(false), [catalogError, setCatalogError] = useState('');
   const [state, setState] = useState(initialConversation()), stateRef = useRef(state);
   const [loadCatalog] = useState(() => createCatalogLoader(bridge.listSessions));
-  const [options, setOptions] = useState<SessionOptions | null>(null), [switching, setSwitching] = useState(false), [confirmSwitch, setConfirmSwitch] = useState<SwitchRequest | null>(null), [settingsOpen, setSettingsOpen] = useState(false), [error, setError] = useState(''), [selectedPath, setSelectedPath] = useState<string | null>(null), [controlsBusy, setControlsBusy] = useState(false);
+  const [options, setOptions] = useState<SessionOptions | null>(null), [switching, setSwitching] = useState(false), [confirmSwitch, setConfirmSwitch] = useState<SwitchRequest | null>(null), [pendingFolder, setPendingFolder] = useState<string | null>(null), [settingsOpen, setSettingsOpen] = useState(false), [error, setError] = useState(''), [selectedPath, setSelectedPath] = useState<string | null>(null), [selectionRequest, setSelectionRequest] = useState(0), [controlsBusy, setControlsBusy] = useState(false);
+  const requestFileOpen = useCallback((path: string) => { setSelectedPath(path); setSelectionRequest(request => request + 1); }, []);
   const [backendVersion, setBackendVersion] = useState('');
   const selection = useRef(0), listEpoch = useRef(0), mounted = useRef(true), shell = useRef<HTMLDivElement>(null), preferencesRef = useRef(preferences);
   const lastRequest = useRef<SwitchRequest | null>(null);
@@ -39,6 +40,35 @@ export default function App() {
     } catch (e) { if (record(e).code === 'confirmationRequired') setConfirmSwitch(request); else reportError(e); }
     finally { if (mounted.current && attempt === selection.current) setSwitching(false); }
   }, [receive, refresh, reportError, updatePreferences]);
+  const startFolder = useCallback(async (cwd: string, confirmed = false) => {
+    const attempt = ++selection.current, profile = preferencesRef.current.profile;
+    setSwitching(true); setError(''); setPendingFolder(null); lastRequest.current = null;
+    try {
+      await bridge.startFolderSession(profile, cwd, confirmed, event => {
+        if (event.type === 'connection' && event.generation > stateRef.current.generation && attempt !== selection.current) return;
+        receive(event);
+      });
+      if (mounted.current && attempt === selection.current) {
+        lastRequest.current = null;
+        updatePreferences({ ...preferencesRef.current, profile });
+        setConfirmSwitch(null); setPendingFolder(null);
+        void refresh(profile).catch(() => {});
+      }
+    } catch (e) {
+      if (record(e).code === 'confirmationRequired') setPendingFolder(cwd);
+      else reportError(e);
+    } finally {
+      if (mounted.current && attempt === selection.current) setSwitching(false);
+    }
+  }, [receive, refresh, reportError, updatePreferences]);
+  const openFolder = useCallback(async () => {
+    try {
+      const cwd = await bridge.pickFolder();
+      if (!cwd) return;
+      if (['connecting', 'submitting', 'working', 'background'].includes(stateRef.current.phase)) setPendingFolder(cwd);
+      else void startFolder(cwd);
+    } catch (e) { reportError(e); }
+  }, [reportError, startFolder]);
   useEffect(() => { setSelectedPath(null); setOptions(null); }, [state.generation]);
   useEffect(() => { const generation = state.generation; if (!generation || state.phase === 'connecting' || state.phase === 'disconnected') return; let active = true; void bridge.sessionOptions(generation).then(next => { if (active && stateRef.current.generation === generation) setOptions(next); }, e => { if (active) reportError(e); }); return () => { active = false; }; }, [state.generation, state.phase === 'connecting', state.phase === 'settled', state.phase === 'disconnected', reportError]);
   const action = useCallback(async (value: GuiAction) => { const generation = stateRef.current.generation; if (!generation) throw new Error('Select a session first'); await bridge.dispatchAction(generation, value); }, []);
@@ -74,14 +104,15 @@ export default function App() {
     <div className="window-toolbar" data-tauri-drag-region><span className="toolbar-caption">A workspace for thoughtful work</span><div className="toolbar-actions"><span className="backend-version">{backendVersion ? `OMP ${backendVersion}` : 'OMP · checking backend…'}</span><button onClick={() => setSettingsOpen(true)} aria-label="Settings">Settings <kbd>⌘,</kbd></button></div></div>
     {error && <div className="app-error" role="alert"><span>{error}</span><button aria-label="Dismiss error" onClick={() => setError('')}>×</button></div>}
     <main className="three-pane" ref={shell} style={{ gridTemplateColumns: `minmax(200px, ${preferences.paneWidths[0]}px) 6px minmax(360px, 1fr) 6px minmax(270px, ${preferences.paneWidths[2]}px)` }}>
-      <SessionPane sessions={sessions} selectedPath={state.session?.path ?? null} profile={preferences.profile} loading={loading || !loaded} switching={switching} error={catalogError} onSelect={session => void select({ session, profile: preferences.profile })} onRefresh={() => void refresh().catch(() => {})} onSettings={() => setSettingsOpen(true)} />
+      <SessionPane sessions={sessions} selectedPath={state.session?.path ?? null} profile={preferences.profile} loading={loading || !loaded} switching={switching || pendingFolder !== null} error={catalogError} onSelect={session => void select({ session, profile: preferences.profile })} onRefresh={() => void refresh().catch(() => {})} onSettings={() => setSettingsOpen(true)} onOpenFolder={() => void openFolder()} />
       <div className="pane-divider" role="separator" aria-orientation="vertical" aria-label="Resize sessions pane" aria-valuemin={200} aria-valuemax={420} aria-valuenow={preferences.paneWidths[0]} tabIndex={0} onPointerDown={e => startResize(e, 0)} onKeyDown={e => resizeKey(e, 0)} />
-      <ConversationPane state={state} options={options} thinkingVisible={preferences.thinkingVisible} onThinkingVisible={value => updatePreferences({ ...preferencesRef.current, thinkingVisible: value })} onSend={send} onStop={() => void action({ type: 'abort' }).catch(reportError)} onModel={(provider, modelId) => void control({ type: 'setModel', provider, modelId })} onThinking={level => void control({ type: 'setThinking', level })} onReconnect={reconnect} onPath={setSelectedPath} onError={reportError} controlsBusy={controlsBusy} />
+      <ConversationPane state={state} options={options} thinkingVisible={preferences.thinkingVisible} onThinkingVisible={value => updatePreferences({ ...preferencesRef.current, thinkingVisible: value })} onSend={send} onStop={() => void action({ type: 'abort' }).catch(reportError)} onModel={(provider, modelId) => void control({ type: 'setModel', provider, modelId })} onThinking={level => void control({ type: 'setThinking', level })} onReconnect={reconnect} onPath={requestFileOpen} onError={reportError} controlsBusy={controlsBusy} />
       <div className="pane-divider" role="separator" aria-orientation="vertical" aria-label="Resize files pane" aria-valuemin={270} aria-valuemax={700} aria-valuenow={preferences.paneWidths[2]} tabIndex={0} onPointerDown={e => startResize(e, 1)} onKeyDown={e => resizeKey(e, 1)} />
-      <FilePane generation={state.session && !['connecting', 'disconnected'].includes(state.phase) ? state.generation : null} mode={preferences.browserMode} onModeChange={mode => updatePreferences({ ...preferencesRef.current, browserMode: mode })} selectedPath={selectedPath} revision={state.revision} />
+      <FilePane generation={state.session && !['connecting', 'disconnected'].includes(state.phase) ? state.generation : null} mode={preferences.browserMode} onModeChange={mode => updatePreferences({ ...preferencesRef.current, browserMode: mode })} selectedPath={selectedPath} selectionRequest={selectionRequest} revision={state.revision} />
     </main>
-    {settingsOpen && !activeDialog && !confirmSwitch && <SettingsDialog generation={state.generation && state.phase !== 'connecting' && state.phase !== 'disconnected' ? state.generation : null} activeProfile={state.connectionProfile} preferences={preferences} onProfile={profile} onPreferences={updatePreferences} onClose={() => setSettingsOpen(false)} />}
+    {settingsOpen && !activeDialog && !confirmSwitch && !pendingFolder && <SettingsDialog generation={state.generation && state.phase !== 'connecting' && state.phase !== 'disconnected' ? state.generation : null} activeProfile={state.connectionProfile} preferences={preferences} onProfile={profile} onPreferences={updatePreferences} onClose={() => setSettingsOpen(false)} />}
     {confirmSwitch && !activeDialog && <Modal title="Stop active work and switch?" onClose={() => { if (!switching) setConfirmSwitch(null); }}><div className="modal-body"><p>OMP is still working or has background activity. Switching will stop the current run before opening <strong>{confirmSwitch.session.title}</strong>.</p><p className="muted">Cancel leaves the current conversation and its tools running.</p></div><footer className="modal-footer"><button onClick={() => setConfirmSwitch(null)} disabled={switching}>Keep current session</button><button className="danger" disabled={switching} onClick={() => void select(confirmSwitch, true)}>{switching ? 'Stopping & switching…' : 'Stop & switch'}</button></footer></Modal>}
+    {pendingFolder && !activeDialog && !confirmSwitch && <Modal title="Stop active work and open folder?" onClose={() => { if (!switching) setPendingFolder(null); }}><div className="modal-body"><p>OMP is still working or has background activity. Opening <strong>{pendingFolder}</strong> will stop the current run.</p><p className="muted">Cancel leaves the current conversation and its tools running.</p></div><footer className="modal-footer"><button onClick={() => setPendingFolder(null)} disabled={switching}>Cancel</button><button className="danger" disabled={switching} onClick={() => void startFolder(pendingFolder, true)}>{switching ? 'Stopping & opening…' : 'Stop & open'}</button></footer></Modal>}
     {activeDialog && <DialogHost key={`${state.generation}:${activeDialog.id}`} dialog={activeDialog} onAnswer={answer} />}
   </div>;
 }

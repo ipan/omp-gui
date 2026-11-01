@@ -1,8 +1,10 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
-import type { AppPreferences, ConnectionToken, FileRef, GuiAction, GuiEnvelope, PreviewInfo, ProfileSelection, RecentFile, SessionInfo, SessionOptions, SettingRow, SettingWrite, TreeEntry, WorkspaceRoot } from './contract';
+import type { AppPreferences, ConnectionToken, FileMetadata, FileRef, GuiAction, GuiEnvelope, PreviewInfo, ProfileSelection, RecentFile, SessionInfo, SessionOptions, SettingRow, SettingWrite, TreeEntry, WorkspaceRoot } from './contract';
 export const listSessions = (profile: ProfileSelection) => invoke<SessionInfo[]>('list_sessions', {profile});
 export async function subscribeCatalog(receive: (event: GuiEnvelope) => void) { const stream = new Channel<GuiEnvelope>(); stream.onmessage = receive; await invoke('subscribe_catalog', {stream}); return () => { stream.onmessage = () => {}; }; }
 export function selectSession(profile: ProfileSelection, path: string, confirmStop: boolean, receive: (event: GuiEnvelope) => void) { const stream = new Channel<GuiEnvelope>(); stream.onmessage = receive; return invoke<ConnectionToken>('select_session', {profile,path,confirmStop,stream}); }
+export const pickFolder = () => invoke<string | null>('pick_folder');
+export function startFolderSession(profile: ProfileSelection, cwd: string, confirmStop: boolean, receive: (event: GuiEnvelope) => void) { const stream = new Channel<GuiEnvelope>(); stream.onmessage = receive; return invoke<ConnectionToken>('start_folder_session', {profile,cwd,confirmStop,stream}); }
 export const dispatchAction = (generation: number, action: GuiAction) => invoke<void>('dispatch_action', {generation,action});
 export const sessionOptions = (generation: number) => invoke<SessionOptions>('session_options', {generation});
 export const listWorkspaceRoots = (generation: number) => invoke<WorkspaceRoot[]>('list_workspace_roots', {generation});
@@ -10,6 +12,8 @@ export const listDirectory = (generation: number, directory: FileRef) => invoke<
 export const grantFileAccess = (generation: number) => invoke<WorkspaceRoot | null>('grant_file_access', {generation});
 export const resolveFile = (generation: number, path: string) => invoke<FileRef>('resolve_file', {generation,path});
 export const getRecentFiles = (generation: number) => invoke<RecentFile[]>('get_recent_files', {generation});
+export const getFileMetadata = (generation: number, file: FileRef) => invoke<FileMetadata>('get_file_metadata', {generation,file});
+
 export const openPreview = (generation: number, file: FileRef) => invoke<PreviewInfo>('open_preview', {generation,file});
 export const readPreviewChunk = (previewId: string, offset: number, length: number) => invoke<ArrayBuffer>('read_preview_chunk', {previewId,offset,length});
 export const closePreview = (previewId: string) => invoke<void>('close_preview', {previewId});

@@ -303,6 +303,206 @@ impl Supervisor {
         );
         Ok(token)
     }
+    pub fn start_folder(
+        &self,
+        profile: &ProfileSelection,
+        cwd: &Path,
+        confirm_stop: bool,
+        stream: Channel<GuiEnvelope>,
+    ) -> AppResult<ConnectionToken> {
+        if self.inner.closed.load(Ordering::SeqCst) {
+            return Err(AppError::new(
+                "disconnected",
+                "The backend supervisor is closed",
+            ));
+        }
+        if self
+            .inner
+            .selecting
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return Err(AppError::new(
+                "connecting",
+                "Another session selection is in progress",
+            ));
+        }
+        let _selection = SelectionGuard(&self.inner.selecting);
+        let cwd = std::fs::canonicalize(cwd)
+            .map_err(|_| AppError::new("invalidFolder", "The selected folder is unavailable"))?;
+        if !std::fs::metadata(&cwd)
+            .map_err(|_| AppError::new("invalidFolder", "The selected folder is unavailable"))?
+            .is_dir()
+        {
+            return Err(AppError::new(
+                "invalidFolder",
+                "The selected location is not a directory",
+            ));
+        }
+        std::fs::read_dir(&cwd)
+            .map_err(|_| AppError::new("invalidFolder", "The selected folder is not accessible"))?;
+        let profile = process::effective_profile(profile, &std::env::vars().collect())?;
+        if profile.session_root.is_some() {
+            crate::sessions::roots::current(&profile)?;
+        }
+        let (working, previous) = {
+            let active = lock(&self.inner.active);
+            match active.as_ref() {
+                Some(active) => (
+                    active.phase == Phase::Connecting
+                        || (active.phase == Phase::Ready && !active.interactions.settled),
+                    active.client.clone(),
+                ),
+                None => (false, None),
+            }
+        };
+        if working && !confirm_stop {
+            return Err(AppError::new(
+                "confirmationRequired",
+                "Opening a folder will stop the active OMP work",
+            ));
+        }
+        if working {
+            if let Some(client) = previous.as_ref() {
+                if let Err(error) = client.call(&omp_rpc::AbortCommand {}) {
+                    let _ = self.refresh(self.generation());
+                    return Err(rpc_error(error));
+                }
+                let _ = self.refresh(self.generation());
+            }
+        }
+        drop(previous);
+        self.stop_current()?;
+        process::backend_version(&self.inner.executable)?;
+        let generation = self.inner.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let emitter = Arc::new(Emitter {
+            generation,
+            stream,
+            order: Mutex::new((0, false)),
+        });
+        let (refresh, refresh_rx) = mpsc::sync_channel(1);
+        let pending_context = SessionContext {
+            generation,
+            profile: profile.clone(),
+            cwd: cwd.clone(),
+            session_file: PathBuf::new(),
+            session_id: String::new(),
+            additional_directories: vec![],
+        };
+        {
+            let mut active = lock(&self.inner.active);
+            if self.inner.closed.load(Ordering::SeqCst) {
+                return Err(AppError::new(
+                    "disconnected",
+                    "The application closed during session startup",
+                ));
+            }
+            *active = Some(Active {
+                generation,
+                phase: Phase::Connecting,
+                context: pending_context,
+                client: None,
+                sender: None,
+                interactions: Interactions::default(),
+                emitter: emitter.clone(),
+                refresh,
+            });
+        }
+        emitter.send("connection", json!({"phase":"connecting"}));
+        Self::spawn_refresh_worker(Arc::downgrade(&self.inner), generation, refresh_rx);
+        let command = process::new_session_command(&self.inner.executable, &profile, &cwd);
+        let connected =
+            Client::spawn_with_events(command, ClientOptions::default(), |sender, events| {
+                self.attach_startup(generation, sender, events)
+            });
+        let client = match connected {
+            Ok(client) => Arc::new(client),
+            Err(error) => {
+                self.disconnected(generation, Some(error.to_string()));
+                return Err(rpc_error(error));
+            }
+        };
+        let initialized = (|| -> AppResult<(SessionContext, Value, Value)> {
+            if client.protocol_version() != 2 {
+                return Err(AppError::new(
+                    "incompatibleBackend",
+                    "The pinned backend must negotiate lossless RPC protocol v2",
+                ));
+            }
+            client
+                .call(&omp_rpc::SetAskDialogCommand { enabled: true })
+                .map_err(rpc_error)?;
+            let result = client
+                .call(&omp_rpc::NewSessionCommand::default())
+                .map_err(rpc_error)?;
+            if result.cancelled {
+                return Err(AppError::new(
+                    "sessionCancelled",
+                    "OMP cancelled creation of the new session",
+                ));
+            }
+            let state = serde_json::to_value(
+                client
+                    .call(&omp_rpc::GetStateCommand {})
+                    .map_err(rpc_error)?,
+            )?;
+            let context = fresh_session_context(generation, profile.clone(), cwd.clone(), &state)?;
+            let messages = serde_json::to_value(client.get_messages().map_err(rpc_error)?)?;
+            Ok((context, messages, state))
+        })();
+        let (context, messages, mut state) = match initialized {
+            Ok(result) => result,
+            Err(error) => {
+                self.cancel_transport(generation);
+                let _ = close_client(client);
+                if error.code != "sessionCancelled" {
+                    self.disconnected(generation, Some(error.message.clone()));
+                }
+                let _ = self.stop_current();
+                return Err(error);
+            }
+        };
+        let finalized = (|| -> AppResult<ConnectionToken> {
+            let mut active = lock(&self.inner.active);
+            let active = self.current_mut(&mut active, generation)?;
+            if active.phase != Phase::Connecting {
+                return Err(AppError::new(
+                    "disconnected",
+                    "Connection was cancelled during startup",
+                ));
+            }
+            active.context = context;
+            active
+                .interactions
+                .apply_state(state["isSettled"].as_bool() == Some(true));
+            state["isSettled"] = json!(active.interactions.settled);
+            active.client = Some(client.clone());
+            active.phase = Phase::Ready;
+            Ok(ConnectionToken {
+                generation,
+                session: Some(session_ref(&active.context)),
+            })
+        })();
+        let token = match finalized {
+            Ok(token) => token,
+            Err(error) => {
+                self.disconnected(generation, Some(error.message.clone()));
+                self.cancel_transport(generation);
+                let _ = close_client(client);
+                return Err(error);
+            }
+        };
+        drop(client);
+        emitter.send(
+            "backend",
+            json!({"type":"history","messages":messages,"state":state}),
+        );
+        emitter.send(
+            "connection",
+            json!({"phase":"ready","session":token.session,"state":state,"profile":profile}),
+        );
+        Ok(token)
+    }
 
     fn current_mut<'a>(
         &self,
@@ -741,7 +941,7 @@ fn update_identity(context: &mut SessionContext, state: &Value) -> AppResult<()>
         .ok_or_else(|| {
             AppError::new(
                 "invalidBackendState",
-                "OMP did not report the resumed session file",
+                "OMP did not report an authoritative session file",
             )
         })?;
     context.session_id = id.into();
@@ -752,6 +952,23 @@ fn update_identity(context: &mut SessionContext, state: &Value) -> AppResult<()>
         context.cwd.join(path)
     };
     Ok(())
+}
+fn fresh_session_context(
+    generation: u64,
+    profile: ProfileSelection,
+    cwd: PathBuf,
+    state: &Value,
+) -> AppResult<SessionContext> {
+    let mut context = SessionContext {
+        generation,
+        profile,
+        cwd,
+        session_file: PathBuf::new(),
+        session_id: String::new(),
+        additional_directories: vec![],
+    };
+    update_identity(&mut context, state)?;
+    Ok(context)
 }
 
 fn close_client(mut client: Arc<Client>) -> AppResult<()> {
@@ -915,5 +1132,38 @@ mod tests {
             "the GUI, not an SDK waiter, must receive its prompt acknowledgement"
         );
         supervisor.close().unwrap();
+    }
+    #[test]
+    fn fresh_session_context_requires_authoritative_identity_and_keeps_selected_cwd() {
+        let temp = tempfile::tempdir().unwrap();
+        let cwd = std::fs::canonicalize(temp.path()).unwrap();
+        let context = fresh_session_context(
+            9,
+            ProfileSelection::default(),
+            cwd.clone(),
+            &json!({"sessionId":"new-session","sessionFile":"/sessions/new.jsonl"}),
+        )
+        .unwrap();
+        assert_eq!(context.generation, 9);
+        assert_eq!(context.cwd, cwd);
+        assert_eq!(context.session_id, "new-session");
+        assert_eq!(context.session_file, PathBuf::from("/sessions/new.jsonl"));
+
+        for state in [
+            json!({"sessionFile":"/sessions/new.jsonl"}),
+            json!({"sessionId":"new-session"}),
+        ] {
+            assert_eq!(
+                fresh_session_context(
+                    9,
+                    ProfileSelection::default(),
+                    context.cwd.clone(),
+                    &state,
+                )
+                .unwrap_err()
+                .code,
+                "invalidBackendState"
+            );
+        }
     }
 }

@@ -166,6 +166,54 @@ fn subscribe_catalog(
     Ok(())
 }
 #[tauri::command]
+async fn pick_folder(
+    window: tauri::WebviewWindow,
+    app: tauri::AppHandle,
+) -> AppResult<Option<String>> {
+    main_only(&window)?;
+    blocking(move || {
+        app.dialog()
+            .file()
+            .set_title("Open Folder")
+            .blocking_pick_folder()
+            .map(|path| {
+                path.into_path()
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .map_err(|_| AppError::new("invalidPath", "Please choose a local folder"))
+            })
+            .transpose()
+    })
+    .await
+}
+#[tauri::command]
+async fn start_folder_session(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<AppState>>,
+    profile: ProfileSelection,
+    cwd: String,
+    confirm_stop: bool,
+    stream: Channel<GuiEnvelope>,
+) -> AppResult<ConnectionToken> {
+    main_only(&window)?;
+    let state = state.inner().clone();
+    blocking(move || {
+        let token = state
+            .supervisor
+            .start_folder(&profile, Path::new(&cwd), confirm_stop, stream)?;
+        state.files(token.generation, |service| {
+            let generation = token.generation;
+            let supervisor = state.supervisor.clone();
+            service.set_change_callback(Arc::new(move || {
+                let _ = supervisor.workspace_changed(generation);
+            }));
+            Ok(())
+        })?;
+        state.watch_catalog(&profile)?;
+        Ok(token)
+    })
+    .await
+}
+#[tauri::command]
 async fn select_session(
     window: tauri::WebviewWindow,
     state: tauri::State<'_, Arc<AppState>>,
@@ -257,6 +305,18 @@ async fn resolve_file(
     })
     .await
 }
+#[tauri::command]
+async fn get_file_metadata(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<AppState>>,
+    generation: u64,
+    file: FileRef,
+) -> AppResult<crate::contract::FileMetadata> {
+    main_only(&window)?;
+    let state = state.inner().clone();
+    blocking(move || state.files(generation, |files| files.file_metadata(generation, &file))).await
+}
+
 #[tauri::command]
 async fn grant_file_access(
     window: tauri::WebviewWindow,
@@ -572,12 +632,16 @@ pub fn run() {
             backend_info,
             list_sessions,
             subscribe_catalog,
+            pick_folder,
+            start_folder_session,
             select_session,
             dispatch_action,
             session_options,
             list_workspace_roots,
             list_directory,
             grant_file_access,
+            get_file_metadata,
+
             resolve_file,
             get_recent_files,
             open_preview,
