@@ -45,12 +45,14 @@ asdf exec npm run tauri -- dev
 
 The fetch script verifies the architecture-specific SHA-256 of OMP 18.14.0 before installing the sidecar. The Rust client is vendored from the matching source revision with narrow early-event startup and caller-correlated command-queue patches; see `vendor/omp-rpc/UPSTREAM`. Never replace the sidecar with an arbitrary version or rely on PATH in a packaged build.
 
-Build and open the standalone application:
+Build and install the standalone application in `~/Applications`:
 
 ```sh
-asdf exec npm run tauri -- build --bundles app
-open "src-tauri/target/release/bundle/macos/OMP GUI.app"
+asdf exec npm run build:install
+open "$HOME/Applications/OMP GUI.app"
 ```
+
+This macOS-only command verifies or fetches the pinned OMP sidecar, builds the app bundle, stages a metadata-preserving copy, and replaces `~/Applications/OMP GUI.app`. The old installation stays in place if the build or staging copy fails; a failed final move restores it. `npm run build` remains the frontend-only build used by Tauri.
 
 The app uses existing OMP data rather than importing credentials or conversations into a separate store. The usual session root is `~/.omp/agent/sessions`; named profiles, configured agent roots, XDG paths, and explicit session roots are respected. The GUI and terminal can share storage, but continuing a journal already owned by another OMP process can create a sibling conversation under OMP's ownership rules.
 

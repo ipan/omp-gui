@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 1420 --strictPort",
     "build": "tsc --noEmit && vite build",
+    "build:install": "node scripts/build-install-macos.mjs",
     "test": "vitest run",
     "tauri": "tauri",
     "fetch:omp": "node scripts/fetch-omp.mjs"
