@@ -1,4 +1,6 @@
 pub mod activity;
+#[cfg(target_os = "macos")]
+mod app_menu;
 pub mod contract;
 pub mod omp;
 pub mod preview;
@@ -261,6 +263,24 @@ async fn session_options(
     main_only(&window)?;
     let state = state.inner().clone();
     blocking(move || state.supervisor.options(generation)).await
+}
+#[tauri::command]
+async fn session_usage(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<AppState>>,
+    generation: u64,
+) -> AppResult<Value> {
+    main_only(&window)?;
+    let state = state.inner().clone();
+    blocking(move || {
+        let client = state.supervisor.client(generation)?;
+        let stats = client
+            .call(&omp_rpc::GetSessionStatsCommand {})
+            .map_err(|error| AppError::new("rpcError", error.to_string()))?;
+        state.supervisor.context(generation)?;
+        Ok(serde_json::to_value(stats)?)
+    })
+    .await
 }
 #[tauri::command]
 async fn list_workspace_roots(
@@ -597,6 +617,8 @@ pub fn run() {
             }
         })
         .setup(|app| {
+            #[cfg(target_os = "macos")]
+            app_menu::install(app)?;
             let executable =
                 omp::process::resolve_executable().map_err(|e| std::io::Error::other(e.message))?;
             #[cfg(debug_assertions)]
@@ -637,6 +659,7 @@ pub fn run() {
             select_session,
             dispatch_action,
             session_options,
+            session_usage,
             list_workspace_roots,
             list_directory,
             grant_file_access,

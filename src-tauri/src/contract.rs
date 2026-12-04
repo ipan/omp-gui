@@ -88,6 +88,15 @@ pub enum GuiAction {
     SetThinking {
         level: String,
     },
+    SetAutoApprove {
+        enabled: bool,
+    },
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalStatus {
+    pub enabled: bool,
+    pub mode: String,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

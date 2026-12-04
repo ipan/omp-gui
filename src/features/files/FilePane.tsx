@@ -15,7 +15,6 @@ export default function FilePane({ generation, mode, onModeChange, selectedPath,
   const [pendingPath, setPendingPath] = useState<string | null>(null);
   const [granting, setGranting] = useState(false);
   const [refresh, setRefresh] = useState(0);
-  const [browserHeight, setBrowserHeight] = useState(35);
   const [previewMode, setPreviewMode] = useState(false);
   const pendingOpen = useRef(false);
   const recentPath = useRef<string | null>(null);
@@ -92,11 +91,10 @@ export default function FilePane({ generation, mode, onModeChange, selectedPath,
     <header className="file-pane-header"><h2>Files</h2><div role="group" aria-label="Browser mode"><button aria-pressed={mode === 'tree'} onClick={() => onModeChange('tree')}>Tree</button><button aria-pressed={mode === 'recent'} onClick={() => onModeChange('recent')}>Recent</button></div><button disabled={generation === null || granting} onClick={() => void grant()}>{granting ? 'Choosing…' : 'Grant access…'}</button></header>
     {generation === null ? <p className="file-empty">Select a session to browse its workspace.</p> : <>
       {error && <p className="file-error" role="alert">{error}{pendingPath && <span className="pending-path">{pendingPath}</span>}</p>}
-      <div className="file-browser" style={{ height: `${browserHeight}%`, display: previewMode ? 'none' : undefined }}>
+      <div className="file-browser" style={{ display: previewMode ? 'none' : undefined }}>
         {mode === 'tree' ? <TreeBrowser generation={generation} roots={roots} revision={revision + refresh} selected={file} onSelect={(selected, open) => void selectTreeFile(selected, open)} /> : <RecentBrowser generation={generation} revision={revision + refresh} onSelect={(path, open) => void selectPath(path, open)} />}
         {metadata && !pendingPath && !previewMode && <footer className="file-metadata"><strong>{metadata.name}</strong><span>{metadata.size.toLocaleString()} bytes</span>{metadata.modifiedMs > 0 && <time>{new Date(metadata.modifiedMs).toLocaleString()}</time>}</footer>}
       </div>
-      {!previewMode && <div className="file-divider"><input type="range" aria-label="File browser height" min={15} max={70} value={browserHeight} onChange={event => setBrowserHeight(Number(event.target.value))} /></div>}
       {previewMode && <button className="file-back" onClick={() => { pendingOpen.current = false; setPreviewMode(false); }}>Back</button>}
       <div className="file-preview" style={{ display: previewMode ? undefined : 'none' }}>
         <PreviewPane generation={generation} file={previewMode ? file : null} revision={revision + refresh} />

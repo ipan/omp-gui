@@ -4,11 +4,22 @@ A Tauri desktop frontend for existing OMP conversations. The terminal conversati
 
 ## Workspace
 
-- **Left:** automatically discovered sessions, metadata search, and project filtering. Profiles and custom session roots are selectable in Settings.
+- **Above the panes:** one compact 64px header contains OMP branding/version, session title/path, runtime profile, status, and estimated USD cost. Long metadata is ellipsized with the full value available on hover.
+- **Left:** automatically discovered sessions, metadata search, and project filtering, without a duplicate branding/settings block.
 - **Center:** streamed messages, Markdown/code, tool calls/results, thinking display, questions, approvals, interruption, and explicit reconnect. Model and thinking controls affect the selected session, not global defaults.
-- **Right:** a lazy workspace tree or session-scoped Recent list, with a read-only file viewer below.
+- **Right:** a full-height lazy workspace tree or session-scoped Recent list. Single-click shows metadata at the bottom; double-click opens the full-pane read-only viewer, and Back restores the browser.
+
+On macOS, open **OMP GUI → Settings…** in the application menu, or press **⌘,**. Native menu selection opens the existing Settings dialog in the main window and preserves standard About/Services/Hide/Quit, Edit, and Window menu behavior.
 
 Recent contains reliably recorded successful OMP file reads/writes/edits on the active conversation branch. It is not OS modification-time sorting or complete filesystem auditing; arbitrary shell commands and unavailable historical tool details cannot establish file activity.
+
+Tool calls/results and harness messages share one collapsed **Tool activity** section per user request. Its summary keeps running/failure counts visible; open the group to inspect individual tools, or use **Expand completed output** for all groups. **Show thinking** reveals reasoning blocks already returned by OMP; the separate thinking-level selector changes reasoning effort.
+
+**Runtime activity** is a separate, initially closed drawer in the conversation toolbar, not a series of transcript cards. It keeps the latest 30 runtime events, groups identical repeats, shows local receipt times and a warning badge, and closes on Escape, an outside click, or a session change. Errors and requested links remain visible inline; approval/question dialogs are unchanged. Extension failures and dropped RPC events are explicitly classified as errors, with source context and an incomplete-updates warning for dropped events; these notices do not invent a session abort or replay work. Tool activity and its expand/collapse control remain independent of runtime diagnostics.
+
+Numeric Markdown tables in assistant replies also get local, theme-aware bar charts beneath the table when category labels and measurements are unambiguous. Total/summary rows stay out of the bars and remain visible as chart notes. Missing values are not treated as zero, mixed-unit columns are not compared on one scale, and tables over 100 body rows or 12 columns remain tables without truncation. A still-streaming tail table is charted only after it closes or the message ends. Charts use fixed SVG primitives and literal labels; this does not enable arbitrary SVG, scripts, or remote images, and makes no extra model/vendor request.
+
+The shared application header displays **Session cost (estimate)** in USD from OMP's native `get_session_stats` aggregate, including reported subagent usage. OMP prefers provider-reported charges where supplied and otherwise uses token-price estimates, but does not tag their provenance in the aggregate. This is the active transcript/branch total, not a guaranteed lifetime invoice; OAuth/subscription billing may differ. Credit/ACU meters are not converted to dollars, and account quota APIs do not identify this GUI session's exact billed cost.
 
 ## File viewers
 
@@ -27,6 +38,8 @@ External viewing opens a validated private **snapshot**, not the mutable workspa
 ## Settings and credentials
 
 Ordinary persistent settings use `omp config`; writes are explicitly global, and project overrides are shown separately. Runtime model/thinking selections remain session-scoped. Pane geometry, browser mode, profile/root selection, and thinking visibility are stored in the app's own preferences, not in a second OMP configuration store.
+
+**Auto approve**, beside Show thinking, changes ordinary tier-based approval for the running session only; it is not saved globally. OMP still enforces explicit tool/user prompt and deny policies. It does not answer questions or pending consent dialogs. Turning it off restores the startup conservative mode, or `always-ask` if the process started in `yolo`; changes apply to subsequent decisions, not already executing calls.
 
 Credential values are never prefilled. Configured values are redacted, and unset credential fields are still classified and masked. Credential updates use an isolated, short-lived OMP process with a trusted SDK extension and a one-shot private RPC input response. The replacement does not enter argv, environment variables, logs, or frontend persistent storage. The helper uses OMP's registry validation and persistence; it does not rewrite OMP's stores itself.
 
@@ -67,6 +80,8 @@ cargo test --manifest-path src-tauri/Cargo.toml --test credential_pipe -- --igno
 ```
 
 Final local checks on 2026-10-31: 44 frontend tests, 59 native tests, 63 vendored SDK tests, and the separately invoked real-sidecar credential test passed. One native and two SDK tests remain opt-in in the ordinary suites. The minified production build succeeds with Vite's existing 500 kB chunk-size advisory.
+
+On 2026-11-01, 130 frontend tests and 68 native tests passed (one real-credential test remains opt-in). Chromium smoke checks with mocked IPC exercised grouped tools, numeric-table graphs, live USD updates, stale-session response isolation, and the Auto approve control without answering required consent dialogs. The chart fixture reproduced all 12 categories and Total: 94 from the reported example, including narrow-pane containment and streaming completion. Runtime drawer checks covered repeat grouping, actionable errors/links, session isolation, outside-click/Escape dismissal, and focus restoration; a separate smoke verified extension and dropped-frame failures remain inline while the session stays working. Shared-header checks verified long metadata at 1040×640 and, at 1440×960, reclaimed 103px above the transcript and 83px above session controls. A disposable native Tauri app imported the production menu implementation, inspected actual AppKit menu roles and Command-comma, selected Settings through NSMenu, and verified exclusive main-window event delivery and showing a hidden main window; the integrated React smoke verified that event opens one Settings dialog idempotently. Separate no-inference sidecar probes verified live approval policy overrides, explicit prompt/deny enforcement, conservative restoration, USD retrieval, and the Rust supervisor's fresh-session/control/usage flow. These checks do not claim a new full production macOS WebView or provider-billing acceptance run.
 
 The explicit credential test uses the fetched real OMP sidecar with a disposable home/config root, no model request, and a non-secret fixture. It verifies persistence through private RPC and absence of the replacement in argv. Ordinary tests cover session formats/branches, stale events/dialogs, scoped file access, snapshots, encoding/ranges, markup isolation, and PDF text matching. Model-backed/native UI acceptance is separate from these tests; do not infer it from a successful build.
 

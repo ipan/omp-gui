@@ -1,7 +1,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
-vi.mock('./bridge/client', () => ({ readPreferences: vi.fn(), backendVersion: vi.fn(), writePreferences: vi.fn(), listSessions: vi.fn(), subscribeCatalog: vi.fn(), selectSession: vi.fn(), sessionOptions: vi.fn(), dispatchAction: vi.fn() }));
+vi.mock('./bridge/client', () => ({ readPreferences: vi.fn(), backendVersion: vi.fn(), writePreferences: vi.fn(), listSessions: vi.fn(), subscribeCatalog: vi.fn(), subscribeSettingsRequests: vi.fn(), selectSession: vi.fn(), sessionOptions: vi.fn(), sessionUsage: vi.fn(), dispatchAction: vi.fn() }));
 vi.mock('./features/conversation/ConversationPane', async () => {
   // Vitest hoists mock factories before static imports initialize.
   const { createElement } = await import('react');
@@ -28,6 +28,7 @@ let catalogSessions: SessionInfo[];
 let runtimeSession: SessionRef;
 let runtimeProfile: ProfileSelection;
 let runtimeGeneration: number;
+let requestSettings: () => void;
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -40,7 +41,9 @@ beforeEach(() => {
   vi.mocked(bridge.writePreferences).mockResolvedValue(undefined);
   vi.mocked(bridge.listSessions).mockImplementation(async () => catalogSessions);
   vi.mocked(bridge.subscribeCatalog).mockResolvedValue(() => {});
+  vi.mocked(bridge.subscribeSettingsRequests).mockImplementation(async receive => { requestSettings = receive; return () => {}; });
   vi.mocked(bridge.sessionOptions).mockResolvedValue({ models: [], thinkingLevels: [], state: {} });
+  vi.mocked(bridge.sessionUsage).mockResolvedValue({ sessionId: 'authoritative-id', cost: 0 });
   vi.mocked(bridge.selectSession).mockImplementation(async (_profile, _path, _confirmStop, receive) => {
     const generation = ++runtimeGeneration;
     receive({ generation, sequence: 0, type: 'connection', payload: { phase: 'connecting' } } satisfies GuiEnvelope);
@@ -121,7 +124,7 @@ it('does not match stale catalog rows while a different profile is loading', asy
   const container = await mountApp();
   await selectCatalogSession(container);
   await act(async () => {
-    container.querySelector<HTMLButtonElement>('[aria-label="Settings"]')!.click();
+    requestSettings();
     for (let index = 0; index < 10; index++) await Promise.resolve();
   });
   runtimeProfile = profileB;
@@ -160,7 +163,7 @@ it('preserves the active profile request when reconnecting with other discovery 
   const container = await mountApp();
   await selectCatalogSession(container);
   await act(async () => {
-    container.querySelector<HTMLButtonElement>('[aria-label="Settings"]')!.click();
+    requestSettings();
     for (let index = 0; index < 10; index++) await Promise.resolve();
   });
   await act(async () => {
@@ -205,7 +208,7 @@ it('uses the failed startup profile when retrying before the first ready event',
   runtimeSession = { id: sessionB.id, path: '/var/folders/work/b.jsonl', cwd: sessionB.cwd };
   runtimeProfile = profileB;
   await act(async () => {
-    container.querySelector<HTMLButtonElement>('[aria-label="Settings"]')!.click();
+    requestSettings();
     for (let index = 0; index < 10; index++) await Promise.resolve();
   });
   await act(async () => {
@@ -222,4 +225,11 @@ it('uses the failed startup profile when retrying before the first ready event',
   const retriedRow = container.querySelector<HTMLButtonElement>('.session-row')!;
   expect(retriedRow.textContent).toContain('Profile A');
   expect(retriedRow.getAttribute('aria-current')).toBeNull();
+});
+
+it('opens Settings idempotently for repeated native menu requests', async () => {
+  const container = await mountApp();
+  expect(container.querySelector('[data-profile-switch]')).toBeNull();
+  act(() => { requestSettings(); requestSettings(); });
+  expect(container.querySelectorAll('[data-profile-switch]')).toHaveLength(1);
 });

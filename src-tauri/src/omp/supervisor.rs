@@ -1,8 +1,9 @@
 use super::{events::Interactions, process};
 use crate::contract::{
-    AppError, AppResult, ConnectionToken, GuiAction, GuiEnvelope, ProfileSelection, SessionContext,
-    SessionRef,
+    AppError, AppResult, ApprovalStatus, ConnectionToken, GuiAction, GuiEnvelope, ProfileSelection,
+    SessionContext, SessionRef,
 };
+use crate::settings::approval::ApprovalControl;
 use omp_rpc::{Client, ClientOptions, EarlySender, Event};
 use serde_json::{Value, json};
 use std::{
@@ -46,6 +47,7 @@ struct Active {
     interactions: Interactions,
     emitter: Arc<Emitter>,
     refresh: SyncSender<()>,
+    approval: Arc<ApprovalControl>,
 }
 
 struct Emitter {
@@ -194,12 +196,14 @@ impl Supervisor {
                 .map(PathBuf::from)
                 .collect(),
         };
-        let command = process::resume_command(
+        let approval = Arc::new(ApprovalControl::new()?);
+        let mut command = process::resume_command(
             &self.inner.executable,
             &context.profile,
             &context.cwd,
             &context.session_file,
         );
+        approval.configure(&mut command);
         {
             let mut active = lock(&self.inner.active);
             if self.inner.closed.load(Ordering::SeqCst) {
@@ -217,6 +221,7 @@ impl Supervisor {
                 interactions: Interactions::default(),
                 emitter: emitter.clone(),
                 refresh,
+                approval: approval.clone(),
             });
         }
         // This precedes even spawning OMP, so startup UI has a generation while
@@ -245,11 +250,12 @@ impl Supervisor {
                 .call(&omp_rpc::SetAskDialogCommand { enabled: true })
                 .map_err(rpc_error)?;
             let messages = serde_json::to_value(client.get_messages().map_err(rpc_error)?)?;
-            let state = serde_json::to_value(
+            let mut state = serde_json::to_value(
                 client
                     .call(&omp_rpc::GetStateCommand {})
                     .map_err(rpc_error)?,
             )?;
+            state["approval"] = serde_json::to_value(approval.request(None)?)?;
             Ok((messages, state))
         })();
         let (messages, mut state) = match initialized {
@@ -301,6 +307,7 @@ impl Supervisor {
             "connection",
             json!({"phase":"ready","session":token.session,"state":state,"profile":profile}),
         );
+        emitter.send("backend", json!({"type":"approval_status","enabled":state["approval"]["enabled"],"mode":state["approval"]["mode"]}));
         Ok(token)
     }
     pub fn start_folder(
@@ -381,6 +388,7 @@ impl Supervisor {
             order: Mutex::new((0, false)),
         });
         let (refresh, refresh_rx) = mpsc::sync_channel(1);
+        let approval = Arc::new(ApprovalControl::new()?);
         let pending_context = SessionContext {
             generation,
             profile: profile.clone(),
@@ -406,11 +414,13 @@ impl Supervisor {
                 interactions: Interactions::default(),
                 emitter: emitter.clone(),
                 refresh,
+                approval: approval.clone(),
             });
         }
         emitter.send("connection", json!({"phase":"connecting"}));
         Self::spawn_refresh_worker(Arc::downgrade(&self.inner), generation, refresh_rx);
-        let command = process::new_session_command(&self.inner.executable, &profile, &cwd);
+        let mut command = process::new_session_command(&self.inner.executable, &profile, &cwd);
+        approval.configure(&mut command);
         let connected =
             Client::spawn_with_events(command, ClientOptions::default(), |sender, events| {
                 self.attach_startup(generation, sender, events)
@@ -441,11 +451,12 @@ impl Supervisor {
                     "OMP cancelled creation of the new session",
                 ));
             }
-            let state = serde_json::to_value(
+            let mut state = serde_json::to_value(
                 client
                     .call(&omp_rpc::GetStateCommand {})
                     .map_err(rpc_error)?,
             )?;
+            state["approval"] = serde_json::to_value(approval.request(None)?)?;
             let context = fresh_session_context(generation, profile.clone(), cwd.clone(), &state)?;
             let messages = serde_json::to_value(client.get_messages().map_err(rpc_error)?)?;
             Ok((context, messages, state))
@@ -501,6 +512,7 @@ impl Supervisor {
             "connection",
             json!({"phase":"ready","session":token.session,"state":state,"profile":profile}),
         );
+        emitter.send("backend", json!({"type":"approval_status","enabled":state["approval"]["enabled"],"mode":state["approval"]["mode"]}));
         Ok(token)
     }
 
@@ -573,6 +585,17 @@ impl Supervisor {
             .ok_or_else(|| AppError::new("disconnected", "The OMP backend is unavailable"))
     }
 
+    pub fn approval_status(&self, generation: u64) -> AppResult<ApprovalStatus> {
+        self.context(generation)?;
+        let approval = {
+            let mut slot = lock(&self.inner.active);
+            self.current_mut(&mut slot, generation)?.approval.clone()
+        };
+        let status = approval.request(None)?;
+        self.context(generation)?;
+        Ok(status)
+    }
+
     pub fn action(&self, generation: u64, action: GuiAction) -> AppResult<()> {
         // Startup answer/cancel must never wait behind a blocking Client::call.
         match action {
@@ -638,6 +661,18 @@ impl Supervisor {
                 }
                 Ok(())
             }
+            GuiAction::SetAutoApprove { enabled } => {
+                self.context(generation)?;
+                let (approval, emitter) = {
+                    let mut slot = lock(&self.inner.active);
+                    let active = self.current_mut(&mut slot, generation)?;
+                    (active.approval.clone(), active.emitter.clone())
+                };
+                let status = approval.request(Some(enabled))?;
+                self.context(generation)?;
+                emitter.send("backend", json!({"type":"approval_status","enabled":status.enabled,"mode":status.mode}));
+                Ok(())
+            }
             GuiAction::SetModel { provider, model_id } => {
                 let client = self.client(generation)?;
                 client
@@ -682,7 +717,8 @@ impl Supervisor {
             .map_err(rpc_error)?;
         drop(client);
         let state = self.refresh_state(generation)?;
-        Ok(json!({"models":models,"thinkingLevels":thinking,"state":state}))
+        let approval = self.approval_status(generation)?;
+        Ok(json!({"models":models,"thinkingLevels":thinking,"state":state,"approval":approval}))
     }
 
     fn refresh(&self, generation: u64) -> AppResult<()> {
@@ -1004,6 +1040,11 @@ mod tests {
         );
         assert_eq!(supervisor.context(1).unwrap_err().code, "staleGeneration");
         assert!(matches!(supervisor.client(1), Err(error) if error.code == "staleGeneration"));
+        assert_eq!(supervisor.approval_status(1).unwrap_err().code, "staleGeneration");
+        assert_eq!(
+            supervisor.action(1, GuiAction::SetAutoApprove { enabled: true }).unwrap_err().code,
+            "staleGeneration"
+        );
     }
 
     fn connecting_supervisor() -> Supervisor {
@@ -1025,6 +1066,7 @@ mod tests {
             sender: None,
             interactions: Interactions::default(),
             refresh,
+            approval: Arc::new(ApprovalControl::new().unwrap()),
             emitter: Arc::new(Emitter {
                 generation: 3,
                 stream: Channel::new(|_| Ok(())),
@@ -1038,6 +1080,11 @@ mod tests {
     fn context_and_prompt_are_gated_until_startup_is_ready() {
         let supervisor = connecting_supervisor();
         assert_eq!(supervisor.context(3).unwrap_err().code, "connecting");
+        assert_eq!(supervisor.approval_status(3).unwrap_err().code, "connecting");
+        assert_eq!(
+            supervisor.action(3, GuiAction::SetAutoApprove { enabled: true }).unwrap_err().code,
+            "connecting"
+        );
         assert_eq!(
             supervisor
                 .action(

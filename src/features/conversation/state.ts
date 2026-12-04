@@ -5,7 +5,7 @@ export type Phase = 'connecting' | 'ready' | 'submitting' | 'working' | 'backgro
 export type Tool = { id: string; name: string; phase: 'running' | 'completed' | 'failed' | 'interrupted'; args: unknown; result?: unknown };
 export type AskQuestion = { id: string; question: string; header?: string; options: { label: string; description?: string; preview?: string }[]; multi: boolean; recommended?: number };
 export type Dialog = { id: string; method: 'confirm' | 'select' | 'input' | 'editor' | 'ask'; title: string; message: string; options: string[]; optionDetails: string[]; questions: AskQuestion[]; prefill: string; secret: boolean; expiresAt: number | null };
-export type Notice = { id: string; text: string; kind: 'info' | 'warning' | 'error'; url?: string };
+export type Notice = { id: string; text: string; kind: 'info' | 'warning' | 'error'; url?: string; source?: string; receivedAt?: number };
 export type AvailableSlashCommand = { name: string; source: 'builtin' | 'skill' | 'extension' | 'custom' | 'mcp_prompt' | 'file'; aliases?: string[]; description?: string; input?: { hint?: string }; subcommands?: { name: string; description?: string; usage?: string }[] };
 export type ConversationState = { generation: number; sequence: number; phase: Phase; session: SessionRef | null; requestedSession: SessionRef | null; connectionProfile: ProfileSelection | null; messages: Map<string, Message>; streamIds: Map<string, string>; tools: Map<string, Tool>; dialogs: Map<string, Dialog>; pendingPromptIds: Set<string>; error: string | null; notices: Notice[]; metadata: Record<string, unknown>; editorText: string | null; revision: number; availableCommands: AvailableSlashCommand[] };
 export const initialConversation = (generation = 0): ConversationState => ({ generation, sequence: -1, phase: 'connecting', session: null, requestedSession: null, connectionProfile: null, messages: new Map(), streamIds: new Map(), tools: new Map(), dialogs: new Map(), pendingPromptIds: new Set(), error: null, notices: [], metadata: {}, editorText: null, revision: 0, availableCommands: [] });
@@ -27,7 +27,7 @@ function applyMetadata(state: ConversationState, raw: unknown): ConversationStat
   const session = before && (state.session || hasAuthoritativeIdentity) ? { ...before, path: string(metadata.sessionFile) || before.path, id: string(metadata.sessionId) || before.id, cwd: string(metadata.cwd) || before.cwd } : state.session;
   const identityChanged = before && session && (before.path !== session.path || before.id !== session.id);
   const noticeId = session ? `identity:${session.path}` : '';
-  const notices = identityChanged && session && !state.notices.some(notice => notice.id === noticeId) ? [...state.notices, { id: noticeId, kind: 'warning' as const, text: `OMP changed the active journal to ${session.path}. This may be a sibling session created because another process owns the original journal.` }].slice(-30) : state.notices;
+  const notices = identityChanged && session && !state.notices.some(notice => notice.id === noticeId) ? [...state.notices, { id: noticeId, kind: 'warning' as const, source: 'session-persistence', receivedAt: Date.now(), text: `OMP changed the active journal to ${session.path}. This may be a sibling session created because another process owns the original journal.` }].slice(-30) : state.notices;
   let phase = state.phase;
   if (!['error', 'disconnected', 'interrupted'].includes(phase)) {
     if (metadata.isStreaming === true || metadata.isCompacting === true) phase = 'working';
@@ -120,10 +120,10 @@ export function reduceConversation(previous: ConversationState, envelope: GuiEnv
     if (p.method === 'setTitle') return { ...state, metadata: { ...state.metadata, sessionName: string(p.title) } };
     if (p.method === 'setStatus' || p.method === 'setWidget') return { ...state, metadata: { ...state.metadata, [`${String(p.method)}:${String(p.statusKey ?? p.widgetKey)}`]: p.statusText ?? p.widgetLines } };
     if (p.method === 'notify' || p.method === 'open_url') {
-      const notice: Notice = { id: string(p.id) || String(envelope.sequence), text: string(p.message) || string(p.instructions) || 'OMP requests that you open this link.', kind: p.notifyType === 'error' ? 'error' : p.notifyType === 'warning' ? 'warning' : 'info', url: p.method === 'open_url' ? string(p.launchUrl) || string(p.url) : undefined };
+      const notice: Notice = { id: string(p.id) || String(envelope.sequence), source: p.method === 'open_url' ? 'open_url' : 'extension', receivedAt: Date.now(), text: string(p.message) || string(p.instructions) || 'OMP requests that you open this link.', kind: p.notifyType === 'error' ? 'error' : p.notifyType === 'warning' ? 'warning' : 'info', url: p.method === 'open_url' ? string(p.launchUrl) || string(p.url) : undefined };
       return { ...state, notices: [...state.notices, notice].slice(-30) };
     }
-    return { ...state, notices: [...state.notices, { id: String(envelope.sequence), text: `Unsupported extension UI: ${readable(p, 2000)}`, kind: 'warning' as const }].slice(-30) };
+    return { ...state, notices: [...state.notices, { id: String(envelope.sequence), source: 'extension_ui_request', receivedAt: Date.now(), text: `Unsupported extension UI: ${readable(p, 2000)}`, kind: 'warning' as const }].slice(-30) };
   }
   if (type === 'response' && p.command === 'prompt') {
     const id = string(p.id);
@@ -146,6 +146,26 @@ export function reduceConversation(previous: ConversationState, envelope: GuiEnv
   if (type === 'session_settled') return { ...state, phase: ['error', 'interrupted'].includes(state.phase) ? state.phase : 'settled', revision: state.revision + 1 };
   if (type === 'error') return { ...state, phase: 'error', error: string(p.message) || string(p.error) || readable(p), tools: interruptTools(state.tools), messages: stopStreaming(state.messages) };
   if (type === 'available_commands_update') return { ...state, availableCommands: Array.isArray(p.commands) ? p.commands as AvailableSlashCommand[] : [] };
-  if (['ready', 'turn_start', 'turn_end', 'queue_update'].includes(type)) return state;
-  return { ...state, notices: [...state.notices, { id: `frame:${envelope.sequence}`, text: readable(p, 4000), kind: 'info' as const }].slice(-30) };
+  if (type === 'approval_status') {
+    if (typeof p.enabled !== 'boolean' || !['always-ask', 'always-ask-cached', 'write', 'yolo'].includes(string(p.mode))) return state;
+    return { ...state, metadata: { ...state.metadata, approval: { enabled: p.enabled, mode: p.mode } } };
+  }
+  if (type === 'extension_error' || type === 'rpc_frame_error') {
+    const detail = string(p.error) || readable(p, 4000);
+    let text: string;
+    if (type === 'extension_error') {
+      const context = [string(p.extensionPath), string(p.event)].filter(Boolean).join(' · ');
+      text = `Extension failure${context ? ` (${context})` : ''}.\n${detail}`;
+    } else {
+      text = `OMP dropped a ${string(p.originalType) || 'runtime'} event. Transcript or progress updates may be incomplete.\n${detail}`;
+    }
+    const notice: Notice = { id: `frame:${envelope.sequence}`, source: type, receivedAt: Date.now(), kind: 'error', text };
+    return { ...state, notices: [...state.notices, notice].slice(-30) };
+  }
+  if (type === 'notice') {
+    const notice: Notice = { id: `frame:${envelope.sequence}`, source: string(p.source) || 'notice', receivedAt: Date.now(), text: string(p.message), kind: p.level === 'error' ? 'error' : p.level === 'warning' ? 'warning' : 'info' };
+    return { ...state, notices: [...state.notices, notice].slice(-30) };
+  }
+  if (['ready', 'turn_start', 'turn_end', 'queue_update', 'advisor_cost_changed'].includes(type)) return state;
+  return { ...state, notices: [...state.notices, { id: `frame:${envelope.sequence}`, source: type || 'unknown', receivedAt: Date.now(), text: readable(p, 4000), kind: 'info' as const }].slice(-30) };
 }

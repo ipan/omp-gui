@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import type { ProfileSelection, SessionInfo } from '../../bridge/contract';
-export default function SessionPane({ sessions, selectedPath, selectedSessionId, selectedProfileRequest, sessionsProfile, profile, loading, switching, error, onSelect, onRefresh, onSettings, onOpenFolder }: { sessions: SessionInfo[]; selectedPath: string | null; selectedSessionId: string | null; selectedProfileRequest: ProfileSelection | null; sessionsProfile: ProfileSelection | null; profile: ProfileSelection; loading: boolean; switching: boolean; error: string; onSelect: (session: SessionInfo) => void; onRefresh: () => void; onSettings: () => void; onOpenFolder: () => void }) {
+export default function SessionPane({ sessions, selectedPath, selectedSessionId, selectedProfileRequest, sessionsProfile, profile, loading, switching, error, onSelect, onRefresh, onOpenFolder }: { sessions: SessionInfo[]; selectedPath: string | null; selectedSessionId: string | null; selectedProfileRequest: ProfileSelection | null; sessionsProfile: ProfileSelection | null; profile: ProfileSelection; loading: boolean; switching: boolean; error: string; onSelect: (session: SessionInfo) => void; onRefresh: () => void; onOpenFolder: () => void }) {
   const [query, setQuery] = useState(''), [project, setProject] = useState('');
   const projects = useMemo(() => [...new Set(sessions.map(s => s.cwd))].sort(), [sessions]);
   const selectedProject = projects.includes(project) ? project : '';
@@ -15,7 +15,6 @@ export default function SessionPane({ sessions, selectedPath, selectedSessionId,
   const isSelected = (session: SessionInfo) => session.path === selectedPath
     || (selectedIdIsUnique && session.id === selectedSessionId);
   return <aside className="session-pane" aria-label="Sessions">
-    <div className="brand"><span className="brand-mark">O</span><span>omp<span className="brand-subtitle">DESKTOP</span></span><button className="icon-button" onClick={onSettings} aria-label="Open settings" title="Settings (⌘,)">⚙</button></div>
     <div className="session-section-label"><span className="eyebrow">CONVERSATIONS</span><div><button className="icon-button" onClick={onRefresh} disabled={loading || switching} aria-label="Refresh sessions">↻</button><button className="open-folder-button" onClick={onOpenFolder} disabled={switching}>Open Folder…</button></div></div>
     <div className="session-filters">
       <label className="search-field"><span aria-hidden="true">⌕</span><input type="search" aria-label="Search sessions" placeholder="Search sessions" value={query} onChange={e => setQuery(e.target.value)} /></label>

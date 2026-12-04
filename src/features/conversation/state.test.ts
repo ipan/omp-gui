@@ -2,6 +2,36 @@ import { describe, expect, it } from 'vitest';
 import type { GuiEnvelope } from '../../bridge/contract';
 import { initialConversation, reduceConversation, beginPrompt, answerableDialog, type ConversationState } from './state';
 const event = (payload: unknown, sequence = 1, generation = 2): GuiEnvelope => ({ generation, sequence, type: 'backend', payload });
+it('presents runtime notices as readable warnings instead of raw wire JSON', () => {
+  const state = reduceConversation(initialConversation(2), event({ type: 'notice', level: 'warning', source: 'session-persistence', message: 'The journal is open in another process.' }));
+  expect(state.notices[0]).toMatchObject({ kind: 'warning', text: 'The journal is open in another process.' });
+});
+
+it('does not create transcript notices for advisor cost bookkeeping', () => {
+  const state = reduceConversation(initialConversation(2), event({ type: 'advisor_cost_changed' }));
+  expect(state.notices).toEqual([]);
+  expect(state.phase).toBe('connecting');
+});
+
+it.each([
+  { type: 'extension_error', extensionPath: '/extensions/review.ts', event: 'tool_call', error: 'Extension hook rejected the operation' },
+  { type: 'rpc_frame_error', originalType: 'message_update', error: 'Serialized event exceeds the frame limit' },
+  { type: 'rpc_frame_error', error: 'Unidentified oversized event was dropped' },
+])('retains $type as an attention-worthy failure without inventing a session abort', payload => {
+  const previous: ConversationState = { ...initialConversation(2), phase: 'working' };
+  const state = reduceConversation(previous, event(payload));
+  expect(state.notices[0]?.kind).toBe('error');
+  expect(state.notices[0]?.text).toContain(payload.error);
+  if ('extensionPath' in payload) {
+    expect(state.notices[0]?.text).toContain(payload.extensionPath);
+    expect(state.notices[0]?.text).toContain(payload.event);
+  }
+  if ('originalType' in payload) expect(state.notices[0]?.text).toContain(payload.originalType);
+  expect(state.phase).toBe('working');
+  expect(state.messages).toBe(previous.messages);
+  expect(state.tools).toBe(previous.tools);
+});
+
 describe('conversation lifecycle', () => {
   it('rejects stale generations and duplicate sequence frames', () => {
     const working = { ...initialConversation(2), phase: 'working' as const };

@@ -28,6 +28,16 @@
 - Retained freeform edit arguments when execution-progress events omit them, and preserved explicit default-profile identity across reconnects.
 - Applied native-addon entitlements to local ad-hoc sidecars as well as Developer ID builds; full CLI startup now catches failures hidden by `--version`.
 - Excluded nested Git worktrees and dependency trees from root-level Vitest discovery.
+- Declared and granted the folder-picker, fresh-folder-session, and file-metadata bridge commands so Tauri ACL checks no longer reject those actions.
+- Let Tree and Recent fill the file pane, keep metadata at the bottom, and remove the obsolete browser/preview height slider.
+- Collapsed harness messages with the completed-output control, respected hidden custom/hook messages, and omitted advisor-cost bookkeeping.
+- Grouped tools and harness messages into one collapsed activity section per user request, with live running/failure counts and no empty tool-only OMP headers; conversation text remains outside the group.
+- Added a session-local Auto approve control using acknowledged live OMP policy overrides, without bypassing explicit tool/user prompt or deny policies.
+- Added a session USD total in the shared application header from native usage stats, with estimate/billing caveats and stale-session response isolation.
+- Added local charts beneath numeric assistant tables, preserving the source table, excluding summary rows from bars, and deferring unfinished streaming tables without enabling raw SVG or remote resources.
+- Moved runtime diagnostics into a separate session-scoped drawer with repeated-event counts, receipt times, and warning badges; errors and requested actions remain inline, independent of Tool activity.
+- Consolidated branding/version and session information into one compact header above all panes, removing redundant pane headers; moved Settings into the native macOS application menu with Command-comma and preserved standard menu roles.
+- Classified extension failures and dropped RPC events as inline error notices rather than hidden informational diagnostics, preserving extension/event context and disclosing potentially incomplete updates without falsely aborting the session.
 
 ### Verification boundaries
 

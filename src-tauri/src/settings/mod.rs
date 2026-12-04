@@ -1,3 +1,4 @@
+pub mod approval;
 pub mod credentials;
 pub mod omp;
 pub mod preferences;

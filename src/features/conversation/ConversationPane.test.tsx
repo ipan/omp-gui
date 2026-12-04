@@ -5,7 +5,7 @@ vi.mock('../../bridge/client', () => ({ listWorkspaceRoots: vi.fn(), listDirecto
 vi.mock('@tanstack/react-virtual', () => ({ useVirtualizer: ({ count }: { count: number }) => ({ getTotalSize: () => count * 180, getVirtualItems: () => Array.from({ length: count }, (_, index) => ({ key: index, index, start: index * 180 })), measureElement: () => {}, shouldAdjustScrollPositionOnItemSizeChange: false }) }));
 import { listDirectory, listWorkspaceRoots } from '../../bridge/client';
 import ConversationPane from './ConversationPane';
-import { initialConversation } from './state';
+import { initialConversation, reduceConversation } from './state';
 import type { ConversationState } from './state';
 beforeAll(() => { (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true; });
 beforeEach(() => vi.clearAllMocks());
@@ -185,7 +185,7 @@ it('shows a completed empty state for an empty directory', async () => {
   expect(picker.textContent).toContain('Empty directory');
   expect(picker.textContent).not.toContain('Loading directory');
 });
-it('collapses and expands completed tool output globally without hiding the final answer', () => {
+it('groups all tools behind one disclosure without hiding the final answer', () => {
   const assistant = { id: 'assistant', role: 'assistant', timestamp: 1, content: [{ type: 'text', text: 'Final answer remains visible' }, { type: 'toolCall', id: 'attached', name: 'read', arguments: { target: 'attached-args' } }], raw: {}, streaming: false };
   const toolResult = { id: 'result', role: 'toolResult', timestamp: 2, content: [], raw: { toolCallId: 'attached', toolName: 'read', content: 'attached-result' }, streaming: false };
   const tools = new Map([
@@ -198,23 +198,30 @@ it('collapses and expands completed tool output globally without hiding the fina
   const state = { ...readyState([]), messages: new Map([['assistant', assistant], ['result', toolResult]]), tools };
   const { rerender } = mount(state);
   expect(host.textContent).toContain('Final answer remains visible');
+  const group = host.querySelector<HTMLDetailsElement>('details.tool-activity');
+  expect(group).not.toBeNull();
+  expect(group!.open).toBe(false);
+  expect(host.querySelector('.message-assistant .markdown')?.closest('.tool-activity')).toBeNull();
 
   const toggle = [...host.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Expand completed output')!;
   expect(toggle).toBeDefined();
   expect(toggle.getAttribute('aria-pressed')).toBe('false');
   const details = [...host.querySelectorAll<HTMLDetailsElement>('details.tool-card')];
   expect(details).toHaveLength(5);
+  expect(details.every(card => card.closest('.tool-activity') === group)).toBe(true);
   expect(details.filter(card => !card.classList.contains('tool-running')).every(card => !card.open)).toBe(true);
   expect(details.find(card => card.classList.contains('tool-running'))?.open).toBe(true);
 
   act(() => toggle.click());
   const expanded = [...host.querySelectorAll<HTMLDetailsElement>('details.tool-card')];
+  expect(group!.open).toBe(true);
   expect([...host.querySelectorAll('button')].some(button => button.textContent?.trim() === 'Collapse completed output' && button.getAttribute('aria-pressed') === 'true')).toBe(true);
   expect(expanded.every(card => card.open)).toBe(true);
   expect(host.textContent).toContain('Final answer remains visible');
 
   rerender({ ...state, generation: 3 });
   expect([...host.querySelectorAll('button')].some(button => button.textContent?.trim() === 'Expand completed output' && button.getAttribute('aria-pressed') === 'false')).toBe(true);
+  expect(host.querySelector<HTMLDetailsElement>('details.tool-activity')!.open).toBe(false);
   expect([...host.querySelectorAll<HTMLDetailsElement>('details.tool-card')].filter(card => !card.classList.contains('tool-running')).every(card => !card.open)).toBe(true);
   expect(host.textContent).toContain('Final answer remains visible');
 });
@@ -230,4 +237,52 @@ it('preserves later paragraphs when completing a subcommand token', async () => 
   expect(host.querySelector('[role="option"]')?.textContent).toContain('status');
   await act(async () => { textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); });
   expect(textarea.value).toBe('/review status \nKeep this paragraph');
+});
+
+it('keeps runtime diagnostics outside the transcript and separate from tool activity', () => {
+  const message = { id: 'answer', role: 'assistant', timestamp: null, streaming: false, raw: {}, content: [{ type: 'text', text: 'The answer stays visible' }, { type: 'toolCall', id: 'tool', name: 'read', arguments: {} }] };
+  const state: ConversationState = { ...readyState([]), messages: new Map([['answer', message]]), notices: [
+    { id: 'info-1', kind: 'info', text: 'Scheduler bookkeeping' },
+    { id: 'info-2', kind: 'info', text: 'Scheduler bookkeeping' },
+    { id: 'warning', kind: 'warning', text: 'Session ownership changed' },
+    { id: 'error', kind: 'error', text: 'Backend needs attention' },
+    { id: 'link', kind: 'info', text: 'Complete sign-in', url: 'https://example.org/login' },
+  ] };
+  const { rerender } = mount(state);
+  const transcript = host.querySelector('.transcript')!;
+  expect(transcript.textContent).not.toContain('Scheduler bookkeeping');
+  expect(transcript.textContent).not.toContain('Session ownership changed');
+  expect(transcript.textContent).toContain('Backend needs attention');
+  expect(transcript.textContent).toContain('Complete sign-in');
+  expect(transcript.querySelector('.tool-activity')).not.toBeNull();
+  const trigger = [...host.querySelectorAll('button')].find(button => button.textContent?.startsWith('Runtime activity'))!;
+  act(() => trigger.click());
+  const drawer = host.querySelector('[aria-label="Runtime activity log"]')!;
+  expect(drawer).not.toBeNull();
+  expect(drawer.closest('.transcript,.tool-activity')).toBeNull();
+  expect(drawer.textContent).toContain('Scheduler bookkeeping');
+  expect(drawer.textContent).toContain('×2');
+  act(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+  expect(host.querySelector('[aria-label="Runtime activity log"]')).toBeNull();
+  expect(document.activeElement).toBe(trigger);
+  act(() => trigger.click());
+  rerender({ ...readyState([]), generation: 3 });
+  expect(host.querySelector('[aria-label="Runtime activity log"]')).toBeNull();
+});
+
+it.each([
+  { type: 'extension_error', extensionPath: '/extensions/review.ts', event: 'tool_call', error: 'Extension hook rejected the operation' },
+  { type: 'rpc_frame_error', originalType: 'message_update', error: 'Serialized event exceeds the frame limit' },
+])('shows $type inline while the diagnostic drawer and completed output stay collapsed', payload => {
+  const state = reduceConversation(readyState([]), { generation: 2, sequence: 1, type: 'backend', payload });
+  mount(state);
+  expect(host.querySelector('.runtime-drawer')).toBeNull();
+  const alert = host.querySelector('.transcript .runtime-attention[role="alert"]');
+  expect(alert).not.toBeNull();
+  expect(alert?.textContent).toContain(payload.error);
+  expect(alert?.closest('details')).toBeNull();
+  const toggle = [...host.querySelectorAll('button')].find(button => button.textContent === 'Expand completed output')!;
+  act(() => toggle.click());
+  act(() => toggle.click());
+  expect(host.querySelector('.transcript .runtime-attention[role="alert"]')?.textContent).toContain(payload.error);
 });
